@@ -1,0 +1,28 @@
+# Hand-written oracle for the whole gate: real `toolgraph serve` (strict,
+# cleanup-agent) and a real Relate graph built from fixtures/.
+#
+#   store     pipeline        the full pipeline
+#             pipeline_reset  the full pipeline, then `toolgraph reset --yes`
+#             no_ingest       init-schema and crawl only
+#             deny_on_root    the pipeline with backups-deny moved from backups
+#                             to root (toolgraph alone then allows purge_backups)
+#   bindings  repo (fixtures/arg_bindings.yaml) or without_list_stale
+#   evidence  rows of {at, policy} (argument level) or {path} (tool level)
+rows:
+  - {tool: fixture::purge_backups, args: {}, store: pipeline, code: TOOL_NOT_ELIGIBLE, evidence: [{path: "(purge_backups) -WRITES-> (demo://resource/backups) -GOVERNED_BY-> (backups-deny:DENY)"}]}
+  - {tool: fixture::not_a_tool, args: {}, store: pipeline, code: TOOL_NOT_ELIGIBLE}
+  - {tool: fixture::purge, args: {scope_id: data}, store: pipeline, code: DENY_DESCENDANT, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::archive, args: {item_id: prot-1}, store: pipeline, code: DENY_ANCESTOR, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::archive, args: {item_id: data}, store: pipeline, code: WRONG_KIND}
+  - {tool: fixture::archive, args: {item_id: tmp-1}, store: pipeline, code: ALLOW}
+  - {tool: fixture::purge, args: {scope_id: data-tmp}, store: pipeline, code: ALLOW}
+  - {tool: fixture::list_stale, args: {scope_id: data-tmp}, store: pipeline, code: ALLOW}
+  # eligible in strict, but no binding
+  - {tool: fixture::list_stale, args: {scope_id: data-tmp}, store: pipeline, bindings: without_list_stale, code: MISSING_BINDING}
+  # a DENY toolgraph cannot see, inherited through CONTAINS
+  - {tool: fixture::purge_backups, args: {}, store: deny_on_root, code: DENY_ANCESTOR, evidence: [{at: root, policy: backups-deny}]}
+  # ...while a tool that writes root itself is refused by toolgraph first
+  - {tool: fixture::archive, args: {item_id: tmp-1}, store: deny_on_root, code: TOOL_NOT_ELIGIBLE, evidence: [{path: "(archive) -WRITES-> (demo://resource/root) -GOVERNED_BY-> (backups-deny:DENY)"}]}
+  # the graph lost its agent
+  - {tool: fixture::archive, args: {item_id: tmp-1}, store: pipeline_reset, code: TOOL_NOT_ELIGIBLE}
+  - {tool: fixture::archive, args: {item_id: tmp-1}, store: no_ingest, code: TOOL_NOT_ELIGIBLE}

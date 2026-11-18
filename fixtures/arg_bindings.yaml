@@ -1,0 +1,17 @@
+# Which tool arguments name resources, and how far a call reaches.
+#
+# Shape kept close to the parameter -> resource binding proposed upstream in
+# memtomem/toolgraph#299. Every argument of every gated tool must be listed;
+# a tool with no arguments is listed under no_args with the one resource it
+# acts on (checked recursively). A tool in neither list is refused by the gate
+# (MISSING_BINDING).
+#
+#   target_kind  the resource kind the ID must name (item | scope)
+#   scope        single: the target and its ancestors are checked for DENY
+#                recursive: its descendants are checked too
+bindings:
+  - {tool: "fixture::list_stale", param: scope_id, kind: resource_id, target_kind: scope, scope: recursive}
+  - {tool: "fixture::archive", param: item_id, kind: resource_id, target_kind: item, scope: single}
+  - {tool: "fixture::purge", param: scope_id, kind: resource_id, target_kind: scope, scope: recursive}
+no_args:
+  - {tool: "fixture::purge_backups", target: backups}

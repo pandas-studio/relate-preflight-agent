@@ -29,8 +29,8 @@ jobs:
           scripts/install-relate.sh
       - name: Lint
         run: |
-          .venv/bin/ruff check preflight tests spikes conformance
-          .venv/bin/ruff format --check preflight tests spikes conformance
+          .venv/bin/ruff check preflight fixtures tests spikes conformance
+          .venv/bin/ruff format --check preflight fixtures tests spikes conformance
       - name: Tests
         run: .venv/bin/python -m pytest -q
       - name: Interop probe (adapters against Relate MCP and toolgraph serve)

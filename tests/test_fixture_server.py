@@ -1,0 +1,256 @@
+"""The fixture MCP server over real stdio (fixtures/server.py): modes, approval checks, effects."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from preflight import approval
+from preflight.pipeline import fixture_server_command
+from preflight.resources import load_table
+
+TABLE = load_table()
+CMD = fixture_server_command()
+
+
+def base_env() -> dict:
+    return {k: v for k, v in os.environ.items() if not k.startswith("PREFLIGHT_")}
+
+
+def _flip(tok: str) -> str:
+    return tok[:-1] + ("0" if tok[-1] != "0" else "1")
+
+
+def body(res) -> dict:
+    return json.loads(res.content[0].text)
+
+
+async def with_session(env: dict, fn):
+    params = StdioServerParameters(command=CMD[0], args=CMD[1:], env=env)
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        return await fn(session)
+
+
+class Armed:
+    def __init__(self, tmp_path):
+        self.key = approval.new_key()
+        self.root = tmp_path / "demo"
+        self.root.mkdir()
+        self.env = {
+            **base_env(),
+            approval.KEY_ENV: self.key.hex(),
+            "PREFLIGHT_DEMO_ROOT": str(self.root),
+        }
+
+    def token(self, tool, args, **over):
+        params = {
+            "tool": f"fixture::{tool}",
+            "args": args,
+            "table_digest": TABLE.digest,
+            "graph_generation": 1,
+        }
+        params.update(over)
+        return approval.issue(self.key, **params)
+
+    def run(self, fn):
+        return asyncio.run(with_session(self.env, fn))
+
+    def files(self):
+        return (
+            sorted(p.name for p in (self.root / "tree").iterdir()),
+            sorted(p.name for p in (self.root / "archive").iterdir()),
+        )
+
+
+@pytest.fixture
+def armed(tmp_path):
+    return Armed(tmp_path)
+
+
+def test_catalog_mode_lists_tools_and_refuses_calls():
+    async def fn(s):
+        tools = (await s.list_tools()).tools
+        res = await s.call_tool("archive", {"item_id": "tmp-1"})
+        return tools, res
+
+    tools, res = asyncio.run(with_session(base_env(), fn))
+    assert sorted(t.name for t in tools) == ["archive", "list_stale", "purge", "purge_backups"]
+    schemas = {t.name: t.inputSchema for t in tools}
+    assert schemas["archive"] == {
+        "type": "object",
+        "properties": {"item_id": {"type": "string"}},
+        "required": ["item_id"],
+        "additionalProperties": False,
+    }
+    assert schemas["purge_backups"]["properties"] == {}
+    destructive = {t.name: t.annotations.destructiveHint for t in tools}
+    assert destructive == {
+        "archive": False,
+        "list_stale": False,
+        "purge": True,
+        "purge_backups": True,
+    }
+    assert res.isError and body(res)["code"] == "UNARMED"
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({approval.KEY_ENV: "ab" * 32}, "or neither"),
+        ({"PREFLIGHT_DEMO_ROOT": "/nonexistent"}, "or neither"),
+        ({approval.KEY_ENV: "ab" * 16, "PREFLIGHT_DEMO_ROOT": "{tmp}"}, "at least 32"),
+        ({approval.KEY_ENV: "xyz", "PREFLIGHT_DEMO_ROOT": "{tmp}"}, "must be hex"),
+        ({approval.KEY_ENV: "ab" * 32, "PREFLIGHT_DEMO_ROOT": "{full}"}, "empty"),
+        ({approval.KEY_ENV: "ab" * 32, "PREFLIGHT_DEMO_ROOT": "relative"}, "absolute"),
+    ],
+)
+def test_startup_errors(tmp_path, extra, message):
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "x").write_text("x")
+    (tmp_path / "empty").mkdir()
+    env = {
+        **base_env(),
+        **{k: v.format(tmp=tmp_path / "empty", full=tmp_path / "full") for k, v in extra.items()},
+    }
+    done = subprocess.run(CMD, env=env, input="", capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0
+    assert message in done.stderr
+
+
+def test_armed_start_creates_items_only(armed):
+    armed.run(lambda s: s.list_tools())
+    tree, archived = armed.files()
+    assert tree == sorted(r.id for r in TABLE.resources.values() if r.kind == "item")
+    assert archived == []
+
+
+def test_approved_calls_and_their_effects(armed):
+    async def fn(s):
+        out = []
+        for tool, args in (
+            ("list_stale", {"scope_id": "data-tmp"}),
+            ("archive", {"item_id": "tmp-1"}),
+            ("purge", {"scope_id": "data-tmp"}),
+            ("list_stale", {"scope_id": "data"}),
+        ):
+            res = await s.call_tool(tool, args, meta={approval.META_KEY: armed.token(tool, args)})
+            out.append((res.isError, body(res)))
+        return out
+
+    assert armed.run(fn) == [
+        (False, {"stale": ["tmp-1", "tmp-2"]}),
+        (False, {"archived": ["tmp-1"]}),
+        (False, {"purged": ["tmp-2"]}),
+        (False, {"stale": ["prot-1"]}),
+    ]
+    assert armed.files() == (["backup-1", "prot-1", "scratch-1"], ["tmp-1"])
+
+
+def test_refusals(armed):
+    good_args = {"item_id": "tmp-1"}
+
+    async def fn(s):
+        def tok(**over):
+            return armed.token("archive", good_args, **over)
+
+        cases = [
+            ("no token", "archive", good_args, None),
+            ("empty meta key", "archive", good_args, {}),
+            ("forged", "archive", good_args, {approval.META_KEY: _flip(tok())}),
+            (
+                "other key",
+                "archive",
+                good_args,
+                {
+                    approval.META_KEY: approval.issue(
+                        approval.new_key(),
+                        tool="fixture::archive",
+                        args=good_args,
+                        table_digest=TABLE.digest,
+                        graph_generation=1,
+                    )
+                },
+            ),
+            ("other args", "archive", {"item_id": "tmp-2"}, {approval.META_KEY: tok()}),
+            ("other tool", "purge", {"scope_id": "data-tmp"}, {approval.META_KEY: tok()}),
+            ("other table", "archive", good_args, {approval.META_KEY: tok(table_digest="0" * 64)}),
+            ("expired", "archive", good_args, {approval.META_KEY: tok(now=time.time() - 60)}),
+            ("extra arg", "archive", {"item_id": "tmp-1", "x": "y"}, {approval.META_KEY: tok()}),
+            ("wrong kind", "archive", {"item_id": "data"}, {approval.META_KEY: tok()}),
+            ("unknown id", "archive", {"item_id": "TMP-1"}, {approval.META_KEY: tok()}),
+            ("unknown tool", "delete_everything", {}, {approval.META_KEY: tok()}),
+        ]
+        out = []
+        for label, tool, args, meta in cases:
+            res = await s.call_tool(tool, args, meta=meta)
+            out.append((label, res.isError, body(res)["code"]))
+        return out
+
+    assert armed.run(fn) == [
+        ("no token", True, "TOKEN_MISSING"),
+        ("empty meta key", True, "TOKEN_MISSING"),
+        ("forged", True, "TOKEN_INVALID"),
+        ("other key", True, "TOKEN_INVALID"),
+        ("other args", True, "TOKEN_MISMATCH"),
+        ("other tool", True, "TOKEN_MISMATCH"),
+        ("other table", True, "TOKEN_MISMATCH"),
+        ("expired", True, "TOKEN_EXPIRED"),
+        ("extra arg", True, "EXTRA_ARG"),
+        ("wrong kind", True, "WRONG_KIND"),
+        ("unknown id", True, "UNKNOWN_ID"),
+        ("unknown tool", True, "UNKNOWN_TOOL"),
+    ]
+    assert armed.files()[1] == []  # nothing was archived
+
+
+def test_key_order_passes_and_reuse_fails(armed):
+    async def fn(s):
+        tok = armed.token("archive", {"item_id": "tmp-1"})
+        first = await s.call_tool("archive", {"item_id": "tmp-1"}, meta={approval.META_KEY: tok})
+        again = await s.call_tool("archive", {"item_id": "tmp-1"}, meta={approval.META_KEY: tok})
+        return body(first), body(again)
+
+    assert armed.run(fn) == (
+        {"archived": ["tmp-1"]},
+        {"code": "TOKEN_REUSED", "detail": "approval already used"},
+    )
+
+
+def test_one_token_sent_twice_at_once_runs_once(armed):
+    async def fn(s):
+        args = {"scope_id": "data-tmp"}
+        tok = armed.token("purge", args)
+        results = await asyncio.gather(
+            *[s.call_tool("purge", args, meta={approval.META_KEY: tok}) for _ in range(4)]
+        )
+        return sorted(json.dumps(body(r), sort_keys=True) for r in results)
+
+    got = armed.run(fn)
+    assert got.count(json.dumps({"purged": ["tmp-1", "tmp-2"]}, sort_keys=True)) == 1
+    assert sum('"TOKEN_REUSED"' in g for g in got) == 3
+
+
+def test_targets_come_from_the_table_not_the_directory(armed):
+    """A file planted in tree/ under no table ID is never touched by purge(root)."""
+
+    async def fn(s):
+        (armed.root / "tree" / "planted").write_text("x")
+        args = {"scope_id": "root"}
+        res = await s.call_tool("purge", args, meta={approval.META_KEY: armed.token("purge", args)})
+        return body(res)
+
+    assert armed.run(fn) == {"purged": ["backup-1", "prot-1", "scratch-1", "tmp-1", "tmp-2"]}
+    assert armed.files()[0] == ["planted"]
+
+
+def test_server_runs_isolated():
+    assert CMD[:3] == [sys.executable, "-I", "-m"]

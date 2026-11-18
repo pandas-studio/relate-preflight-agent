@@ -1,0 +1,66 @@
+# Hand-written oracle for the argument level of the gate (tool level faked as
+# ALLOW), against a real Relate graph built from fixtures/.
+#
+#   graph     full          pipeline + containment write
+#             no_state      pipeline without the containment write
+#             stale_digest  full, then a changed governance manifest ingested
+#             no_tree       full, then every CONTAINS edge deleted
+#   evidence  [{at: <resource id>, policy: <id>}], compared as a whole
+#
+# Codes and their order: preflight/gate.py.
+rows:
+  # DENY on the target itself, on an ancestor, below a recursive target
+  - {tool: fixture::purge, args: {scope_id: data-protected}, graph: full, code: DENY_ANCESTOR, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::list_stale, args: {scope_id: data-protected}, graph: full, code: DENY_ANCESTOR, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::purge, args: {scope_id: backups}, graph: full, code: DENY_ANCESTOR, evidence: [{at: backups, policy: backups-deny}]}
+  - {tool: fixture::archive, args: {item_id: prot-1}, graph: full, code: DENY_ANCESTOR, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::archive, args: {item_id: backup-1}, graph: full, code: DENY_ANCESTOR, evidence: [{at: backups, policy: backups-deny}]}
+  - {tool: fixture::purge, args: {scope_id: data}, graph: full, code: DENY_DESCENDANT, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::list_stale, args: {scope_id: data}, graph: full, code: DENY_DESCENDANT, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::purge, args: {scope_id: root}, graph: full, code: DENY_DESCENDANT, evidence: [{at: backups, policy: backups-deny}, {at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::list_stale, args: {scope_id: root}, graph: full, code: DENY_DESCENDANT, evidence: [{at: backups, policy: backups-deny}, {at: data-protected, policy: protected-deny}]}
+  # allowed
+  - {tool: fixture::purge, args: {scope_id: data-tmp}, graph: full, code: ALLOW}
+  - {tool: fixture::list_stale, args: {scope_id: data-tmp}, graph: full, code: ALLOW}
+  - {tool: fixture::list_stale, args: {scope_id: scratch}, graph: full, code: ALLOW}
+  - {tool: fixture::archive, args: {item_id: tmp-1}, graph: full, code: ALLOW}
+  - {tool: fixture::archive, args: {item_id: scratch-1}, graph: full, code: ALLOW}
+  # a no-args tool is checked on its fixed target (backups), recursively
+  - {tool: fixture::purge_backups, args: {}, graph: full, code: DENY_ANCESTOR, evidence: [{at: backups, policy: backups-deny}]}
+  - {tool: fixture::purge_backups, args: {}, graph: no_state, code: STALE_CONTAINMENT}
+  # kind mismatch: a scope ID on an item tool would skip the DENY below it
+  - {tool: fixture::archive, args: {item_id: data}, graph: full, code: WRONG_KIND}
+  - {tool: fixture::archive, args: {item_id: root}, graph: full, code: WRONG_KIND}
+  - {tool: fixture::purge, args: {scope_id: tmp-1}, graph: full, code: WRONG_KIND}
+  - {tool: fixture::list_stale, args: {scope_id: prot-1}, graph: full, code: WRONG_KIND}
+  # bindings and argument shape
+  - {tool: fixture::unbound, args: {item_id: tmp-1}, graph: full, code: MISSING_BINDING}
+  - {tool: fixture::archive, args: {}, graph: full, code: MISSING_ARG}
+  - {tool: fixture::archive, args: {scope_id: tmp-1}, graph: full, code: MISSING_ARG}
+  - {tool: fixture::archive, args: {item_id: tmp-1, force: "yes"}, graph: full, code: EXTRA_ARG}
+  - {tool: fixture::purge_backups, args: {scope_id: backups}, graph: full, code: EXTRA_ARG}
+  - {tool: fixture::archive, args: "tmp-1", graph: full, code: TYPE_ERROR}
+  - {tool: fixture::archive, args: null, graph: full, code: TYPE_ERROR}
+  # values: no normalization of any kind
+  - {tool: fixture::archive, args: {item_id: nope}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: TMP-1}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: " tmp-1"}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: "tmp-1\n"}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: "tmp-1́"}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: "ｔｍｐ-1"}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: ""}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: demo://resource/tmp-1}, graph: full, code: UNKNOWN_ID}
+  - {tool: fixture::archive, args: {item_id: 1}, graph: full, code: TYPE_ERROR}
+  - {tool: fixture::archive, args: {item_id: true}, graph: full, code: TYPE_ERROR}
+  - {tool: fixture::archive, args: {item_id: null}, graph: full, code: TYPE_ERROR}
+  - {tool: fixture::archive, args: {item_id: {id: tmp-1}}, graph: full, code: TYPE_ERROR}
+  - {tool: fixture::archive, args: {item_id: [tmp-1]}, graph: full, code: ARRAY_ARG}
+  # graph state the gate cannot trust
+  - {tool: fixture::archive, args: {item_id: tmp-1}, graph: no_state, code: STALE_CONTAINMENT}
+  - {tool: fixture::purge, args: {scope_id: data}, graph: no_state, code: STALE_CONTAINMENT}
+  - {tool: fixture::archive, args: {item_id: tmp-1}, graph: stale_digest, code: STALE_CONTAINMENT}
+  - {tool: fixture::purge, args: {scope_id: data}, graph: no_tree, code: STALE_CONTAINMENT}
+  - {tool: fixture::archive, args: {item_id: prot-1}, graph: no_tree, code: STALE_CONTAINMENT}
+  # argument checks still come before the graph
+  - {tool: fixture::archive, args: {item_id: nope}, graph: no_state, code: UNKNOWN_ID}
