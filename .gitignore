@@ -23,3 +23,7 @@ dist/
 *.db
 *.db-wal
 *.db-shm
+
+# memtomem local artifacts (ADR-0011 project_local tier)
+.memtomem/*.local/
+.memtomem/.staging/
