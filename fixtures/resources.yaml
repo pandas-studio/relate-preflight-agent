@@ -1,0 +1,18 @@
+# The demo's resource table: the single source for resource IDs.
+#
+# The fixture server resolves an argument ID through this table; the
+# containment writer turns it into (:Resource)-[:CONTAINS]->(:Resource) edges
+# under demo://resource/<id>. Only items exist as files (<demo root>/tree/<id>);
+# scopes exist only here. Validation rules: preflight/resources.py.
+resources:
+  - {id: root, parent: null, kind: scope}
+  - {id: data, parent: root, kind: scope}
+  - {id: data-tmp, parent: data, kind: scope}
+  - {id: tmp-1, parent: data-tmp, kind: item}
+  - {id: tmp-2, parent: data-tmp, kind: item}
+  - {id: data-protected, parent: data, kind: scope}
+  - {id: prot-1, parent: data-protected, kind: item}
+  - {id: scratch, parent: root, kind: scope}
+  - {id: scratch-1, parent: scratch, kind: item}
+  - {id: backups, parent: root, kind: scope}
+  - {id: backup-1, parent: backups, kind: item}

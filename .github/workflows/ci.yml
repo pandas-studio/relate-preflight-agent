@@ -39,6 +39,8 @@ jobs:
         run: .venv/bin/python -I spikes/probe_langgraph.py "$RUNNER_TEMP/langgraph"
       - name: Re-measure probe
         run: .venv/bin/python -I spikes/probe_remeasure.py "$RUNNER_TEMP/remeasure"
+      - name: Containment probe (spike f)
+        run: .venv/bin/python -I spikes/probe_containment.py "$RUNNER_TEMP/containment"
 
   conformance:
     runs-on: ubuntu-latest

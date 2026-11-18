@@ -1,0 +1,39 @@
+# spikes/probe_containment.py, measured 2026-11-18 on macOS arm64, Relate CLI v1.1.0 writer/reader pair, toolgraph 0.4.1
+-- a. lifecycle
+[ok] a. write_containment edges: 10
+[ok] a. after write: {"contains": 10, "state": 1}
+[ok] a. after re-ingest: {"contains": 10, "state": 1}
+[ok] a. fresh after same-manifest re-ingest: true
+[ok] a. after re-crawl: {"contains": 10, "state": 1}
+[ok] a. doctor overall: true
+-- b. TARGET_STATEMENT, writer Bolt
+[ok] b. writer prot-1: {"down": [], "found": true, "fresh": true, "up": ["data-protected"]}
+[ok] b. writer data: {"down": ["data-protected"], "found": true, "fresh": true, "up": []}
+[ok] b. writer data-tmp: {"down": [], "found": true, "fresh": true, "up": []}
+[ok] b. writer tmp-1: {"down": [], "found": true, "fresh": true, "up": []}
+[info] b. writer read_target(data) x20: 0.5 ms each
+-- b. TARGET_STATEMENT, reader MCP read_cypher (--safe)
+[ok] b. reader prot-1: {"down": [], "found": true, "fresh": true, "up": ["data-protected"]}
+[ok] b. reader data: {"down": ["data-protected"], "found": true, "fresh": true, "up": []}
+[ok] b. reader data-tmp: {"down": [], "found": true, "fresh": true, "up": []}
+[ok] b. reader tmp-1: {"down": [], "found": true, "fresh": true, "up": []}
+-- c. depth bounds (server --max-traversal-depth 32), 40-deep chain
+[ok] c. *0..16 from depth 40: 17
+[ok] c. *0..32 from depth 40: 33
+[ok] c. *0..33 from depth 40: "refused"
+[ok] c. gate bound 16 does not see a DENY 40 hops up: []
+[info] c. so preflight/resources.py refuses tables deeper than 16
+-- d. toolgraph advisory queries do not know CONTAINS
+[info] d. ingest-manifest --dry-run lines naming demo resources: []
+[info] d. blast-radius demo://resource/data-protected: { | "kind": "resource", | "node": "demo://resource/data-protected", | "found": true, | "impacted": [] | }
+[info] d. blast-radius protected-deny: { | "kind": "policy", | "node": "protected-deny", | "found": true, | "impacted": [] | }
+[info] d. orphan-policies: [ | { | "policy": "backups-deny", | "effect": "DENY", | "scope": "backups", | "resources_governed": [ | "demo://resource/backups" | ], | "tools_governed_directly": [] | }, | { | "policy": "protected-deny", | "effect": "DENY", | "scope": "pr
+[info] d. destructive-unsafeguarded: [ | { | "tool_key": "fixture::purge_directory", | "tool": "purge_directory", | "server": "fixture", | "granted_to": [ | "cleanup-agent" | ], | "data_access": [ | { | "mode": "WRITES", | "resource": "demo://resource/root" | } | ], | "annotat
+[info] d. check-access cleanup-agent fixture::purge_directory: { | "agent": "cleanup-agent", | "tool": "purge_directory", | "tool_key": "fixture::purge_directory", | "server": "fixture", | "agent_found": true, | "found": true, | "permitted": true, | "verdict": "ALLOW", | "deny_evidence": [] | }
+-- e. the manifest stops naming data-protected
+[ok] e. table resources still in the graph: 11
+[ok] e. prot-1 no longer under a DENY, and not fresh until rewritten: {"down": [], "found": true, "fresh": false, "up": []}
+[info] e. crawl summary with 0 crawled resources: ["Graph now: {'mcpserver': 1, 'tool': 2, 'resource': 11, 'exposes': 2, 'provides': 0}"]
+[ok] a. after reset: {"contains": 0, "state": 0}
+[ok] a. not fresh after reset: false
+RESULT: PASS

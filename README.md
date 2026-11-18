@@ -58,3 +58,20 @@ Runs toolgraph v0.4.1's Neo4j-path test suite against a Relate writer over Bolt.
 - `LOAD CSV FROM 'file:///etc/hosts'` was refused on both servers: the writer answered "LOAD CSV file unavailable", the reader's `read_cypher` "Only MATCH queries are allowed".
 
 See [spikes/results/server-options.txt](spikes/results/server-options.txt).
+
+### Resource containment and toolgraph 0.4.1
+
+toolgraph 0.4.1 has no containment relation. This repo writes
+`(:Resource)-[:CONTAINS]->(:Resource)` from [fixtures/resources.yaml](fixtures/resources.yaml)
+right after `ingest-manifest` (`preflight/containment.py`), and the argument gate reads it.
+Measured in [spikes/results/containment.txt](spikes/results/containment.txt):
+
+- The edges survive `ingest-manifest` and `crawl`; `reset --yes` removes them, and
+  the gate then reads the graph as not fresh. `doctor` stays HEALTHY.
+- toolgraph's own queries do not follow `CONTAINS`. A DENY on `data-protected`
+  does not make `check-access` refuse a tool that writes `root`; `blast-radius`
+  reports `impacted: []` for that resource and policy, and `orphan-policies` lists
+  both DENY policies. Only the argument gate applies inherited DENY.
+- Resources that exist only for containment stay in the graph after the manifest
+  stops naming them, and count in `crawl`'s resource total.
+- The gate looks at most 16 hops up or down; the table loader refuses deeper trees.
