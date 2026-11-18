@@ -43,6 +43,8 @@ MUTATIONS = {
     # the stored gate_log's evidence comes from the same body; a wrong evidence
     # policy fails the ToolMessage and the gate_log comparison alike
     "evidence": ("policy: protected-deny}", "policy: backups-deny}"),
+    # a malformed call's refusal (Codex R4)
+    "invalid_call": ("code: INVALID_CALL", "code: UNKNOWN_TOOL"),
     # which calls really executed
     "executed": ('      - {tool: "fixture::archive", args: {item_id: tmp-1}, code: ALLOW}\n', ""),
     # the demo root afterwards: a file's content, a missing file, an extra file

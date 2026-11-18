@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END
 from mcp import types
 
-from demo.agent import READ_TOOLS, Guarded, route
+from demo.agent import READ_TOOLS, Guarded, UnanswerableTurn, route
 from demo.replay import (
     NOT_REGULAR,
     ReplayError,
@@ -168,7 +168,9 @@ def test_unknown_tool_is_refused_without_asking_anyone():
 def test_repo_replay_loads():
     replay = load_replay(REPLAY)
     assert replay.source == "scripted"
-    assert [t.id for t in replay.threads] == ["multi-call", "cleanup"]
+    assert [t.id for t in replay.threads] == ["multi-call", "malformed", "cleanup"]
+    malformed = replay.threads[1].steps[0].ai
+    assert [c["id"] for c in malformed.invalid_tool_calls] == ["call-x2"]
 
 
 def _write(tmp_path, data) -> Path:
@@ -358,7 +360,12 @@ def test_manifest_fails_on_a_directory_it_cannot_read(tmp_path):
 
 def test_expected_gate_log_follows_routing():
     replay = load_replay(REPLAY)
-    multi, cleanup = (expected_gate_log(t) for t in replay.threads)
+    multi, malformed, cleanup = (expected_gate_log(t) for t in replay.threads)
+    assert [(r["tool_call_id"], r["code"], r["args"]) for r in malformed] == [
+        ("call-x1", "MULTI_CALL", {"item_id": "tmp-2"}),
+        ("call-x2", "MULTI_CALL", '{"scope_id": '),
+        ("call-x3", "INVALID_CALL", '{"item_id": tmp-2}'),
+    ]
     assert [(r["tool_call_id"], r["tool"], r["code"], r["executed"]) for r in multi] == [
         ("call-m1", None, "MULTI_CALL", False),
         ("call-m2", None, "MULTI_CALL", False),
@@ -412,12 +419,32 @@ def test_invalid_calls_count_toward_the_one_call_rule():
 
 
 def test_a_single_invalid_call_is_refused_without_asking_anyone():
-    only = with_invalid(AIMessage(id="x", content=""), (None, "archive", "{"))
+    only = with_invalid(AIMessage(id="x", content=""), ("bad", "archive", "{"))
     assert route(state(only)) == "guarded"  # not END: the call needs an answer
     gate, session = FakeGate(ALLOW), FakeSession()
     out = run(Guarded(gate, session), only)
-    assert (out["messages"][0].tool_call_id, body(out)["code"]) == ("invalid-0", "INVALID_CALL")
+    assert (out["messages"][0].tool_call_id, body(out)["code"]) == ("bad", "INVALID_CALL")
     assert out["messages"][0].status == "error"
+    assert gate.calls == [] and session.calls == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # Codex R4: an id-less call cannot be answered; no id is made up for it
+        with_invalid(AIMessage(id="x", content=""), (None, "archive", "{")),
+        with_invalid(ai(("invalid-0", "archive", {"item_id": "tmp-1"})), (None, "purge", "{")),
+        # two calls sharing an id would get two replies under it
+        with_invalid(ai(("dup", "archive", {"item_id": "tmp-1"})), ("dup", "purge", "{")),
+        ai(("dup", "archive", {"item_id": "tmp-1"}), ("dup", "get_schema", {})),
+    ],
+)
+def test_unanswerable_turns_stop_before_anything_runs(message):
+    with pytest.raises(UnanswerableTurn):
+        route(state(message))
+    gate, session = FakeGate(ALLOW), FakeSession()
+    with pytest.raises(UnanswerableTurn):
+        run(Guarded(gate, session), message)
     assert gate.calls == [] and session.calls == []
 
 

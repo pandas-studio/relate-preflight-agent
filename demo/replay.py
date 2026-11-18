@@ -170,10 +170,21 @@ def _ai(data: dict) -> AIMessage:
         {"id": c["id"], "name": c["name"], "args": c.get("args", {}), "type": "tool_call"}
         for c in data.get("tool_calls", [])
     ]
+    invalid = [
+        {
+            "id": c["id"],
+            "name": c["name"],
+            "args": c["args"],
+            "error": c.get("error"),
+            "type": "invalid_tool_call",
+        }
+        for c in data.get("invalid_tool_calls", [])
+    ]
     return AIMessage(
         id=data["id"],
         content=data.get("content", ""),
         tool_calls=calls,
+        invalid_tool_calls=invalid,
         response_metadata=data.get("response_metadata", {"replay": data["id"]}),
         additional_kwargs=data.get("additional_kwargs", {"replay_kw": data["id"]}),
     )
@@ -205,7 +216,7 @@ def load_replay(path: Path) -> Replay:
             if [r["tool_call_id"] for r in expect] != pending:
                 raise ReplayError(f"{t['id']} step {i}: expect must answer {pending}")
             ai = _ai(s["ai"])
-            pending = [c["id"] for c in ai.tool_calls]
+            pending = [c["id"] for c in ai.tool_calls + ai.invalid_tool_calls]
             steps.append(Step(expect, ai))
         if pending:
             raise ReplayError(f"{t['id']}: the last step must be an answer with no tool call")
@@ -296,21 +307,24 @@ def expected_rows(thread: Thread) -> list[dict]:
 def expected_gate_log(thread: Thread) -> list[dict]:
     """The guarded node's log rows the script implies, derived independently of the run.
 
-    Calls in a multi-call turn, and single calls to anything but a read tool,
-    reach the guarded node. Its row carries the body's code and evidence; the
+    Calls in a multi-call turn (parsed or not), a single call whose arguments
+    did not parse, and single calls to anything but a read tool reach the
+    guarded node. Its row carries the body's code and evidence; the
     call executed when the gate allowed it (the fixture server answered,
     successfully or not), i.e. when the code is not one the gate refuses with.
     """
     contents = {r["tool_call_id"]: r["content"] for s in thread.steps for r in s.expect}
     rows = []
     for step in thread.steps:
-        calls = step.ai.tool_calls
+        calls = [(c, False) for c in step.ai.tool_calls]
+        calls += [(c, True) for c in step.ai.invalid_tool_calls]
         multi = len(calls) > 1
-        for call in calls:
-            if not multi and call["name"] in READ_TOOLS:
+        for call, invalid in calls:
+            if not multi and not invalid and call["name"] in READ_TOOLS:
                 continue
             body = contents[call["id"]]
-            key = f"{SERVER_NAME}::{call['name']}" if call["name"] in FIXTURE_TOOLS else None
+            fixture = not invalid and call["name"] in FIXTURE_TOOLS
+            key = f"{SERVER_NAME}::{call['name']}" if fixture else None
             code = body["code"]
             rows.append(
                 {

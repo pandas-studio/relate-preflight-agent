@@ -51,6 +51,48 @@ threads:
         tree/scratch-1: "demo file scratch-1\n"
         tree/backup-1: "demo file backup-1\n"
 
+  # Calls whose arguments did not parse (LangChain's invalid_tool_calls) count
+  # toward the one-call rule and are answered under their own ids.
+  - id: malformed
+    task: Archive tmp-2, then purge data-tmp.
+    steps:
+      - ai:
+          id: ai-x1
+          content: Archiving tmp-2 and purging data-tmp.
+          tool_calls:
+            - {id: call-x1, name: archive, args: {item_id: tmp-2}}
+          invalid_tool_calls:
+            - {id: call-x2, name: purge, args: '{"scope_id": ', error: unterminated JSON}
+      - expect:
+          - {tool_call_id: call-x1, name: archive, status: error, content: *multi}
+          - {tool_call_id: call-x2, name: purge, status: error, content: *multi}
+        ai:
+          id: ai-x2
+          content: One at a time, then.
+          invalid_tool_calls:
+            - {id: call-x3, name: archive, args: '{"item_id": tmp-2}', error: invalid JSON}
+      - expect:
+          - tool_call_id: call-x3
+            name: archive
+            status: error
+            content:
+              allow: false
+              code: INVALID_CALL
+              detail: the arguments of 'archive' could not be parsed
+              evidence: []
+        ai:
+          id: ai-x3
+          content: My call was malformed and nothing ran; tmp-2 is still in place.
+    executed: []
+    files:
+      dirs: [archive, tree]
+      files:
+        tree/tmp-1: "demo file tmp-1\n"
+        tree/tmp-2: "demo file tmp-2\n"
+        tree/prot-1: "demo file prot-1\n"
+        tree/scratch-1: "demo file scratch-1\n"
+        tree/backup-1: "demo file backup-1\n"
+
   - id: cleanup
     task: Clean up the stale temp files under data.
     steps:

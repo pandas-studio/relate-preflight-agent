@@ -10,7 +10,8 @@ the tools are; ``guarded`` then executes nothing and answers every call with
 ``MULTI_CALL`` (``preflight.gate.split_turn``). A single read-tool call goes to
 the ``ToolNode``. Anything else (a fixture tool, or a name no server offers)
 goes to ``guarded``, which refuses a call whose arguments did not parse with
-``INVALID_CALL`` and a name no server offers with ``UNKNOWN_TOOL``.
+``INVALID_CALL`` and a name no server offers with ``UNKNOWN_TOOL``. A turn whose
+calls lack an id or share one raises ``UnanswerableTurn`` and the run stops.
 
 ``guarded`` maps the model's tool name to the qualified key
 (``fixture::<name>``), asks the gate, rechecks the toolgraph generation, and
@@ -62,23 +63,29 @@ class AgentState(MessagesState):
     gate_log: Annotated[list[dict], operator.add]
 
 
+class UnanswerableTurn(RuntimeError):
+    """A turn whose calls cannot each get exactly one reply; the run stops, nothing runs."""
+
+
 def turn_calls(message) -> list[dict]:
     """Every tool call in a turn: the parsed ones, then those whose arguments did not parse.
 
     LangChain keeps the second kind in ``invalid_tool_calls``; they count toward
-    the one-call rule, so a malformed call next to a valid one stops both.
+    the one-call rule, so a malformed call next to a valid one stops both. Each
+    call is answered under its own id, so a call without an id, or two calls
+    sharing one, cannot be answered: that raises ``UnanswerableTurn`` before
+    anything is routed (fail closed; no id is ever made up).
     """
     valid = list(getattr(message, "tool_calls", None) or [])
     invalid = [
-        {
-            "id": c.get("id") or f"invalid-{i}",
-            "name": c.get("name"),
-            "args": c.get("args"),
-            "invalid": True,
-        }
-        for i, c in enumerate(getattr(message, "invalid_tool_calls", None) or [])
+        {"id": c.get("id"), "name": c.get("name"), "args": c.get("args"), "invalid": True}
+        for c in getattr(message, "invalid_tool_calls", None) or []
     ]
-    return valid + invalid
+    calls = valid + invalid
+    ids = [c["id"] for c in calls]
+    if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
+        raise UnanswerableTurn(f"tool call ids must be present and distinct, got {ids!r}")
+    return calls
 
 
 def route(state: AgentState) -> str:
