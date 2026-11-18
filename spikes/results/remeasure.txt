@@ -1,0 +1,26 @@
+# spikes/probe_remeasure.py, measured 2026-11-18 on macOS arm64, Relate CLI v1.1.0 writer/reader pair, toolgraph 0.4.1
+[ok] 1. Bolt server agent: "Relate/1.1.0"
+[ok] 1. Bolt protocol version: [5, 4]
+[ok] 2. writes accepted in READ mode (Probe count): 2
+[ok] 3. positive control: bounded read rows: [{"v": 1}, {"v": 2}]
+     reader read_cypher CREATE: refused: Only MATCH queries are allowed for read-query
+     reader read_cypher DETACH DELETE: refused: Only MATCH queries are allowed for read-query
+     reader read_cypher CREATE INDEX: refused: Only MATCH queries are allowed for read-query
+     reader read_cypher SET ... RETURN: refused: Only MATCH queries are allowed for read-query
+     reader read_cypher CALL { CREATE }: refused: Only MATCH queries are allowed for read-query
+[ok] 3. all five refused by the read-only gate: [[true, true], [true, true], [true, true], [true, true], [true, true]]
+[ok] 3. Probe nodes and index definitions unchanged: {"indexes": [{"labelsOrTypes": null, "name": "index_1b9dcc97", "properties": null, "type": "LOOKUP"}, {"labelsOrTypes": null, "name": "index_460996c0", "properties": null, "type": "LOOKUP"}], "probe_nodes": [{"v": 1}, {"v": 2}]}
+     full-text before index exists: error: IndexDoesNotExist: tool_text
+     toolgraph init-schema: exit=0
+     toolgraph crawl --servers servers.yaml: exit=0
+[ok] 4. full-text 'archive' after create: ["fixture::archive_files"]
+     toolgraph init-schema: exit=0
+[ok] 4. after init-schema: ["fixture::archive_files"]
+     toolgraph reset --yes: exit=0
+[ok] 4. tool_text still defined after reset: true
+[ok] 4. after reset (no Tool nodes): []
+     toolgraph init-schema: exit=0
+     toolgraph crawl --servers servers.yaml: exit=0
+[ok] 4. after reset + re-crawl: ["fixture::purge_directory"]
+RESULT: PASS
+probe exit=0

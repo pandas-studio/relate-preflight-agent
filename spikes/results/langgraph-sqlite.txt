@@ -1,0 +1,22 @@
+# spikes/probe_langgraph.py, measured 2026-11-18 on macOS arm64
+[ok] tools loaded: ["archive_files"]
+[ok] A message types: ["human", "ai", "tool", "ai"]
+[ok] A tool call sent: [{"args": {"item_id": "scratch-1"}, "id": "call_1", "name": "archive_files"}]
+[ok] A handler received: "received archive_files item_id=scratch-1"
+[ok] A ToolMessage fields: {"name": "archive_files", "status": "success", "tool_call_id": "call_1"}
+[ok] A final answer: "archived scratch-1"
+[ok] B message types: ["human", "ai", "tool", "ai"]
+[ok] B missing argument -> ToolMessage status: "error"
+     B error content: Error executing tool archive_files: 1 validation error for archive_filesArguments
+item_id
+  Field required [type=missing, input_value={}, input_type=dict]
+    For further information visit https://err
+[ok] A reopened checkpoint == live messages (full dicts): [{"data": {"additional_kwargs": {}, "content": "archive the stale file scratch-1", "id": "human-a", "name": null, "response_metadata": {}, "type": "human"}, "type": "human"}, {"data": {"additional_kwargs": {"probe_kw": 1}, "content": "", "id": "ai-a1", "invalid_tool_calls": [], "name": null, "response_metadata": {"probe": "a1"}, "tool_calls": [{"args": {"item_id": "scratch-1"}, "id": "call_1", "name": "archive_files", "type": "tool_call"}], "type": "ai", "usage_metadata": null}, "type": "ai"}, {"data": {"additional_kwargs": {}, "artifact": {"structured_content": {"result": "received archive_files item_id=scratch-1"}}, "content": [{"id": "lc_34745ece-b848-48dc-ac9d-aa4ab9168cb8", "text": "received archive_files item_id=scratch-1", "type": "text"}], "id": "dd95f942-acb5-4060-9f10-a5c04c037360", "name": "archive_files", "response_metadata": {}, "status": "success", "tool_call_id": "call_1", "type": "tool"}, "type": "tool"}, {"data": {"additional_kwargs": {}, "content": "archived scratch-1", "id": "ai-a2", "invalid_tool_calls": [], "name": null, "response_metadata": {"probe": "a2"}, "tool_calls": [], "type": "ai", "usage_metadata": null}, "type": "ai"}]
+[ok] A scripted ids and metadata survive: [["human-a", {}], ["ai-a1", {"probe": "a1"}], ["ai-a2", {"probe": "a2"}]]
+[ok] B reopened checkpoint == live messages (full dicts): [{"data": {"additional_kwargs": {}, "content": "archive something", "id": "human-b", "name": null, "response_metadata": {}, "type": "human"}, "type": "human"}, {"data": {"additional_kwargs": {}, "content": "", "id": "ai-b1", "invalid_tool_calls": [], "name": null, "response_metadata": {"probe": "b1"}, "tool_calls": [{"args": {}, "id": "call_2", "name": "archive_files", "type": "tool_call"}], "type": "ai", "usage_metadata": null}, "type": "ai"}, {"data": {"additional_kwargs": {}, "artifact": null, "content": [{"id": "lc_5daeeeeb-66f3-440f-94f2-5d06615f5628", "text": "Error executing tool archive_files: 1 validation error for archive_filesArguments\nitem_id\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing", "type": "text"}], "id": "8e78ac7b-a93c-42f0-a140-e88a37b8fe49", "name": "archive_files", "response_metadata": {}, "status": "error", "tool_call_id": "call_2", "type": "tool"}, "type": "tool"}, {"data": {"additional_kwargs": {}, "content": "the call failed", "id": "ai-b2", "invalid_tool_calls": [], "name": null, "response_metadata": {"probe": "b2"}, "tool_calls": [], "type": "ai", "usage_metadata": null}, "type": "ai"}]
+[ok] B scripted ids and metadata survive: [["human-b", {}], ["ai-b1", {"probe": "b1"}], ["ai-b2", {"probe": "b2"}]]
+     thread A checkpoints stored: 5
+     sqlite tables: ['checkpoints', 'writes']
+     versions: {"langgraph": "1.2.22", "langgraph-checkpoint": "4.3.2", "langgraph-checkpoint-sqlite": "3.1.3", "aiosqlite": "0.22.1", "langchain-core": "1.8.2", "langchain-mcp-adapters": "0.3.2", "mcp": "1.30.0"}
+RESULT: PASS
+probe exit=0

@@ -1,0 +1,3 @@
+# spikes/probe_live.py, 2026-11-18
+skipped: no key (put ANTHROPIC_API_KEY in .env to run this probe)
+probe exit=0
