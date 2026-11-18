@@ -1,0 +1,11 @@
+# conformance/run.py, measured 2026-11-18 on macOS arm64: toolgraph v0.4.1 (b43d816a) tests -m neo4j against a Relate CLI v1.1.0 writer (Bolt, --no-safe); a fresh clone per run
+pytest exit=1: 2 failed, 386 passed, 2790 deselected, 34 warnings in 18.78s
+writer --max-traversal-depth default (500): passed=386 failed=2 errors=0 skipped=0
+  failed: tests/test_config.py::test_neo4j_does_not_report_names_the_graph_does_not_hold
+  failed: tests/test_config.py::test_neo4j_read_only_session_rejects_writes
+runner exit=0
+pytest exit=1: 2 failed, 386 passed, 2790 deselected, 34 warnings in 18.10s
+writer --max-traversal-depth 32: passed=386 failed=2 errors=0 skipped=0
+  failed: tests/test_config.py::test_neo4j_does_not_report_names_the_graph_does_not_hold
+  failed: tests/test_config.py::test_neo4j_read_only_session_rejects_writes
+runner exit=0

@@ -1,0 +1,38 @@
+# spikes/probe_server_options.py, measured 2026-11-18 on macOS arm64, Relate CLI v1.1.0
+# --max-traversal-depth 32 on both; chain of 40 :C nodes
+unbounded read
+  statement: MATCH (c:C) RETURN c.i AS i
+  writer (Bolt, --no-safe): ok [{"i": 0}, {"i": 1}, {"i": 2}] (0.00s)
+  reader (MCP read_cypher, --safe): refused: Error: syntax error: SafeModeViolation: This statement is not allowed in safe mode: an unbounded read (`MATCH … RETURN` or `MATCH … WITH` without `LIM
+read with LIMIT
+  statement: MATCH (c:C) RETURN c.i AS i LIMIT 5
+  writer (Bolt, --no-safe): ok [{"i": 0}, {"i": 1}, {"i": 2}] (0.00s)
+  reader (MCP read_cypher, --safe): ok [{"i": 0}, {"i": 1}, {"i": 2}] (0.00s)
+aggregate
+  statement: MATCH (c:C) RETURN count(*) AS n
+  writer (Bolt, --no-safe): ok [{"n": 40}] (0.00s)
+  reader (MCP read_cypher, --safe): ok [{"n": 40}] (0.00s)
+var-length *1..32
+  statement: MATCH p=(:C {i: 0})-[:NEXT*1..32]->() RETURN count(p) AS n
+  writer (Bolt, --no-safe): ok [{"n": 32}] (0.00s)
+  reader (MCP read_cypher, --safe): ok [{"n": 32}] (0.00s)
+var-length *1..33
+  statement: MATCH p=(:C {i: 0})-[:NEXT*1..33]->() RETURN count(p) AS n
+  writer (Bolt, --no-safe): refused: syntax error: TraversalDepthExceeded: This query allows paths up to 33 hops. This is a safety limit protecting against excessive traversal (not a data
+  reader (MCP read_cypher, --safe): refused: Error: syntax error: TraversalDepthExceeded: This query allows paths up to 33 hops. This is a safety limit protecting against excessive traversal (not
+var-length unbounded *
+  statement: MATCH p=(:C {i: 0})-[:NEXT*]->() RETURN count(p) AS n
+  writer (Bolt, --no-safe): ok [{"n": 39}] (0.00s)
+  reader (MCP read_cypher, --safe): ok [{"n": 39}] (0.00s)
+cartesian product
+  statement: MATCH (a:C), (b:C) RETURN count(*) AS n
+  writer (Bolt, --no-safe): ok [{"n": 1600}] (0.00s)
+  reader (MCP read_cypher, --safe): ok [{"n": 1600}] (0.00s)
+LOAD CSV local file
+  statement: LOAD CSV FROM 'file:///etc/hosts' AS row RETURN row LIMIT 1
+  writer (Bolt, --no-safe): refused: LOAD CSV file unavailable
+  reader (MCP read_cypher, --safe): refused: Only MATCH queries are allowed for read-query
+expensive read (UNWIND 20M)
+  statement: UNWIND range(1, 20000000) AS x RETURN count(x) AS n
+  writer (Bolt, --no-safe): ok [{"n": 20000000}] (2.89s)
+  reader (MCP read_cypher, --safe): ok [{"n": 20000000}] (2.88s)

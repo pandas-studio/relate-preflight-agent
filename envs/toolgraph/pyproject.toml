@@ -1,0 +1,12 @@
+# Toolgraph runs in its own environment: toolgraph 0.4.1 needs mcp>=2.1.1,<3
+# and langchain-mcp-adapters 0.3.2 needs mcp<2, so they cannot share one
+# (spikes/results/mcp-version-conflict.txt). It is only ever run as a
+# separate process, through scripts/tg.
+[project]
+name = "relate-preflight-toolgraph-env"
+version = "0"
+requires-python = ">=3.12,<3.15"
+dependencies = ["toolgraph[neo4j]==0.4.1"]
+
+[tool.uv]
+package = false

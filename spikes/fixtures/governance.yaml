@@ -1,0 +1,11 @@
+agents: [cleanup-agent]
+policies:
+  - {id: protected-deny, effect: DENY, scope: protected, description: "Protected data must not be modified by automation."}
+grants:
+  - {agent: cleanup-agent, tool: "fixture::purge_directory", granted_by: platform-team}
+  - {agent: cleanup-agent, tool: "fixture::archive_files", granted_by: platform-team}
+data_access:
+  - {tool: "fixture::purge_directory", resource: "demo://resource/protected", mode: WRITES}
+  - {tool: "fixture::archive_files", resource: "demo://resource/scratch", mode: WRITES}
+governed_by:
+  "demo://resource/protected": [protected-deny]

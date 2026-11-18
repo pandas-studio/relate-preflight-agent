@@ -1,0 +1,15 @@
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -34,6 +34,12 @@
+ 
+ @pytest.fixture(scope="session")
+ def neo4j_container():
++    if os.environ.get("RELATE_BOLT_URL"):
++        class _BoltStub:
++            def get_connection_url(self):
++                return os.environ["RELATE_BOLT_URL"]
++        yield _BoltStub()
++        return
+     if os.environ.get(NO_DOCKER_ENV):
+         pytest.fail(
+             f"{NO_DOCKER_ENV} is set but this test starts the Neo4j container; "

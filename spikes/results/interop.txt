@@ -1,0 +1,24 @@
+# spikes/probe_interop.py, measured 2026-11-18 on macOS arm64: Relate CLI v1.1.0 (writer+reader pair), toolgraph 0.4.1 (mcp 2.3.0), langchain-mcp-adapters 0.3.2 (mcp 1.30.0)
+toolgraph init-schema: exit=0 Constraints present: agent_id, exception_key, graphmeta_id, mcpserver_name, policy_id, resource_uri, tool_key
+toolgraph crawl: exit=0 Graph now: {'mcpserver': 1, 'tool': 2, 'resource': 0, 'exposes': 2, 'provides': 0}
+toolgraph ingest-manifest: exit=0 Governance now: {'agent': 1, 'policy': 1, 'can_call': 2, 'reads': 0, 'writes': 2, 'governed_by': 1, 'expected_exception'
+[ok] a. reader MCP tool names: ["get_schema", "read_cypher"]
+[ok] a. read_cypher takes 'statement': true
+[ok] a. read_cypher tool keys: ["fixture::archive_files", "fixture::purge_directory"]
+[ok] b. toolgraph tools present: ["check_access", "eligible_tools", "selection_explain"]
+     check_access args: ['agent', 'tool']
+     eligible_tools args: ['agent', 'candidates', 'profile']
+     selection_explain args: ['agent', 'profile', 'tool']
+[ok] b. eligible_tools agent_found: true
+[ok] b. eligible_tools profile: "strict"
+[ok] b. eligible_tools eligible: ["fixture::archive_files"]
+[ok] b. rejected keys: ["fixture::purge_directory"]
+[ok] b. rejected reason: "DENY_VIOLATION"
+[ok] b. eligible_tools DENY paths: ["(purge_directory) -WRITES-> (demo://resource/protected) -GOVERNED_BY-> (protected-deny:DENY)"]
+[ok] b. selection_explain decision: "rejected"
+[ok] b. selection_explain names the DENY path: ["DENY path [violation]: (purge_directory) -WRITES-> (demo://resource/protected) -GOVERNED_BY-> (protected-deny:DENY)"]
+[ok] b. check_access verdict: "DENY"
+[ok] b. check_access deny evidence: [{"classification": "violation", "mode": "WRITES", "path": "(purge_directory) -WRITES-> (demo://resource/protected) -GOVERNED_BY-> (protected-deny:DENY)", "policy": "protected-deny", "resource": "demo://resource/protected", "via": "resource"}]
+[ok] b. check_access verdict (safe): "ALLOW"
+RESULT: PASS
+probe exit=0

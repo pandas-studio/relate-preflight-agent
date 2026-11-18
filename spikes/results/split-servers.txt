@@ -1,0 +1,26 @@
+# spikes/probe_split_servers.py, measured 2026-11-18 on macOS arm64, Relate CLI v1.1.0, toolgraph 0.4.1
+# writer: relate serve --bolt --no-safe --max-traversal-depth 32; reader: same store, --read-only=live --mcp --safe
+writer: Bolt up, --no-safe
+toolgraph init-schema: exit=0
+toolgraph doctor: exit=0
+    [PASS] Configuration: Valid config at <repo>/.relate/toolgraph.json (mode 0o600)
+    [PASS] Connectivity: Backend 'neo4j' connected and responsive
+    [PASS] Schema Integrity: Schema version 1 intact (7 constraints present)
+    [PASS] Graph State: Instance <uuid>, generation 0
+    Overall status: HEALTHY
+reader: MCP up, --read-only=live --safe
+Bolt write visible via reader MCP after: 0.03s
+reader tools/list: ok: tools=get_schema,read_cypher
+reader unbounded read: error: Error: syntax error: SafeModeViolation: This statement is not allowed in safe mode: an unbounded read (`MATCH … RETURN` or `MATCH … WITH` without `LIMIT`). Safe mode refuses shapes an agent commonly gets wrong — add `LIM
+reader bounded read: ok: rows=[{"v": 1}]
+reader write_cypher CREATE: error: unknown tool 'write_cypher'
+reader count after write attempt: ok: rows=[{"c": 1}]
+writer.log contains password: False
+  writer.log: auth: basic (from RELATE_AUTH)
+  writer.log: serve: Bolt listening on bolt://127.0.0.1:<port> (auth: basic)
+  writer.log: serve: shutting down
+reader.log contains password: False
+  reader.log: serve: opened the store read-only and following the WAL — the writer's committed frames appear as they land
+  reader.log: auth: basic (from RELATE_AUTH)
+  reader.log: serve: MCP (streamable HTTP) listening on http://127.0.0.1:<port> (auth: basic)
+  reader.log: serve: shutting down

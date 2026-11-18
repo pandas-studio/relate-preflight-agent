@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Run toolgraph 0.4.1 (envs/toolgraph) against this repo's Relate server.
+# The environment toolgraph sees is built by preflight/toolgraph_env.py.
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# -I: neither PYTHONPATH nor the caller's working directory can shadow `preflight`.
+exec "$REPO/.venv/bin/python" -I -m preflight.tg "$@"

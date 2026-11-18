@@ -1,0 +1,9 @@
+# Toolgraph v0.4.1 Neo4j-path tests expected to fail against Relate's Bolt surface,
+# one per line: <test id> | <text the JUnit failure message must start with>.
+# Any other failure or error, a different message, or one of these passing,
+# fails the conformance run.
+#
+# Relate's Bolt surface does not enforce READ access mode.
+tests/test_config.py::test_neo4j_read_only_session_rejects_writes | Failed: DID NOT RAISE ClientError
+# Relate sends no deprecation notification for id().
+tests/test_config.py::test_neo4j_does_not_report_names_the_graph_does_not_hold | AssertionError: assert [] == [<Notificatio...DEPRECATION'>]
