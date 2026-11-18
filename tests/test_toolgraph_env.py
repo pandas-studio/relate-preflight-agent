@@ -167,5 +167,15 @@ def test_scripts_tg_cannot_be_shadowed_from_cwd_or_pythonpath(tmp_path):
         timeout=60,
     )
     assert "SHADOWED" not in done.stdout
-    assert done.returncode == 0, done.stderr
-    assert "Usage: toolgraph" in done.stdout
+    # Either outcome proves the repo's own preflight.tg ran: with a password file
+    # it execs toolgraph, on a fresh clone it says how to create one.
+    from preflight.paths import AUTH_FILE
+    from preflight.tg import NO_AUTH
+
+    if AUTH_FILE.is_file():
+        assert done.returncode == 0, done.stderr
+        assert "Usage: toolgraph" in done.stdout
+    else:
+        assert done.returncode == 1
+        assert done.stderr.strip() == NO_AUTH
+        assert "Traceback" not in done.stderr
