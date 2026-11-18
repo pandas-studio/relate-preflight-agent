@@ -20,7 +20,9 @@ pytestmark = pytest.mark.relate
 
 
 def _running(store) -> list[str]:
-    out = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["ps", "-A", "-ww", "-o", "command="], capture_output=True, text=True
+    ).stdout
     return [line for line in out.splitlines() if str(store) in line and " serve " in line]
 
 

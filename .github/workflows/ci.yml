@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ubuntu only while the repository is private; macOS arm64 is verified locally.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.13"
+      - name: Install (as in README)
+        run: |
+          uv sync --frozen
+          uv sync --frozen --project envs/toolgraph
+          scripts/install-relate.sh
+      - name: Lint
+        run: |
+          .venv/bin/ruff check preflight tests spikes conformance
+          .venv/bin/ruff format --check preflight tests spikes conformance
+      - name: Tests
+        run: .venv/bin/python -m pytest -q
+      - name: Interop probe (adapters against Relate MCP and toolgraph serve)
+        run: .venv/bin/python -I spikes/probe_interop.py "$RUNNER_TEMP/interop"
+      - name: LangGraph checkpoint probe
+        run: .venv/bin/python -I spikes/probe_langgraph.py "$RUNNER_TEMP/langgraph"
+      - name: Re-measure probe
+        run: .venv/bin/python -I spikes/probe_remeasure.py "$RUNNER_TEMP/remeasure"
+
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.12.13"
+      - name: Install
+        run: |
+          uv sync --frozen
+          scripts/install-relate.sh
+      - name: Toolgraph v0.4.1 Neo4j-path suite against a Relate writer (N=32)
+        run: scripts/conformance.sh "$RUNNER_TEMP/conformance" --max-traversal-depth 32
