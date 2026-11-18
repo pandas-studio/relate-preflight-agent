@@ -1,0 +1,185 @@
+"""Run the demo agent.
+
+    python -I -m demo --replay demo/replays/cleanup.yaml [--check] [--workdir DIR]
+    python -I -m demo --live "clean up stale temp files under data" [--workdir DIR]
+
+Both start from an empty work directory (a new temporary one by default):
+their own Relate store and servers, the pipeline, toolgraph, the fixture
+server and the gate (``demo/runtime.py``). ``--replay`` replaces only the
+model, with the file's AIMessages; ``--check`` then verifies the run
+(``demo/replay.py``) and exits 1 on any mismatch. ``--live`` uses Claude
+through ``ChatAnthropic`` and needs ``ANTHROPIC_API_KEY`` in the repository's ``.env``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from langchain_core.messages import HumanMessage, messages_to_dict
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+from demo.agent import Guarded, build_graph
+from demo.replay import (
+    ReplayMismatch,
+    ScriptedModel,
+    expected_gate_log,
+    expected_rows,
+    load_replay,
+    manifest,
+    same,
+    stored_rows,
+    text_of,
+    token_leaks,
+)
+from demo.runtime import open_runtime
+from preflight.apikey import read_key
+
+LIVE_MODEL = "claude-opus-5-5"
+RECURSION_LIMIT = 40
+
+
+class Report:
+    def __init__(self):
+        self.failures: list[str] = []
+
+    def expect(self, label: str, actual, expected) -> None:
+        ok = same(actual, expected)
+        shown = json.dumps(actual, sort_keys=True, default=str)
+        print(f"[{'ok' if ok else 'FAIL'}] {label}: {shown[:400]}")
+        if not ok:
+            print(f"       expected: {json.dumps(expected, sort_keys=True, default=str)[:400]}")
+            self.failures.append(label)
+
+
+def _config(thread_id: str) -> dict:
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
+
+
+async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
+    replay = load_replay(replay_path)
+    print(f"replay {replay_path} (source: {replay.source}) in {workdir}")
+    report = Report()
+    db = workdir / "checkpoints.sqlite"
+    tokens: list[str] = []
+    live: dict[str, list] = {}
+    logs: dict[str, list] = {}
+    instance_id = ""
+    async with open_runtime(workdir) as rt:
+        print(f"pipeline: {json.dumps(rt.pipeline_summary, sort_keys=True)}")
+        instance_id = rt.instance_id
+        guarded = Guarded(rt.gate, rt.fixture_session, on_token=tokens.append)
+        async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
+            for thread in replay.threads:
+                model = ScriptedModel(thread=thread, instance_id=instance_id)
+                app = build_graph(model, rt.read_tools, guarded, saver)
+                try:
+                    state = await app.ainvoke(
+                        {"messages": [thread.human], "gate_log": []}, _config(thread.id)
+                    )
+                except ReplayMismatch as exc:
+                    print(f"[FAIL] {thread.id}: {exc}")
+                    return 1
+                report.expect(f"{thread.id}: every step used", model.consumed, len(thread.steps))
+                live[thread.id] = state["messages"]
+                logs[thread.id] = state["gate_log"]
+                if check:
+                    report.expect(
+                        f"{thread.id}: executed calls",
+                        [
+                            {"tool": r["tool"], "args": r["args"], "code": r["code"]}
+                            for r in state["gate_log"]
+                            if r["executed"]
+                        ],
+                        list(thread.executed),
+                    )
+                    report.expect(
+                        f"{thread.id}: demo root manifest",
+                        manifest(rt.demo_root),
+                        thread.files,
+                    )
+    if check:
+        with SqliteSaver.from_conn_string(str(db)) as saver:
+            for thread in replay.threads:
+                stored = saver.get_tuple({"configurable": {"thread_id": thread.id}})
+                values = stored.checkpoint["channel_values"]
+                messages = values["messages"]
+                report.expect(
+                    f"{thread.id}: reopened checkpoint == live messages (full dicts)",
+                    messages_to_dict(messages),
+                    messages_to_dict(live[thread.id]),
+                )
+                report.expect(
+                    f"{thread.id}: reopened checkpoint == script (row by row)",
+                    stored_rows(messages, instance_id),
+                    expected_rows(thread),
+                )
+                report.expect(
+                    f"{thread.id}: reopened gate_log == live", values["gate_log"], logs[thread.id]
+                )
+                report.expect(
+                    f"{thread.id}: reopened gate_log == script",
+                    values["gate_log"],
+                    expected_gate_log(thread),
+                )
+        report.expect("tokens issued", len(tokens) > 0, True)
+        files = [db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")]
+        report.expect("no token in the checkpoint files", token_leaks(files, tokens), [])
+    print("RESULT:", "PASS" if not report.failures else f"FAIL ({', '.join(report.failures)})")
+    return 1 if report.failures else 0
+
+
+async def run_live(task: str, workdir: Path) -> int:
+    api_key = read_key()
+    if api_key is None:
+        print("--live needs ANTHROPIC_API_KEY in the repository's .env", file=sys.stderr)
+        return 2
+    from langchain_anthropic import ChatAnthropic
+
+    async with open_runtime(workdir) as rt:
+        # Same construction as spikes/probe_live.py: tool_choice stays "auto"
+        # (forced choice is a 400 on this model) and refusals fall back server-side.
+        model = ChatAnthropic(
+            model=LIVE_MODEL,
+            api_key=api_key,
+            max_tokens=16000,
+            betas=["server-side-fallback-2026-07-01"],
+            model_kwargs={"fallbacks": "default"},
+        ).bind_tools(rt.read_tools + rt.fixture_tools)
+        guarded = Guarded(rt.gate, rt.fixture_session)
+        async with AsyncSqliteSaver.from_conn_string(str(workdir / "checkpoints.sqlite")) as saver:
+            app = build_graph(model, rt.read_tools, guarded, saver)
+            state = await app.ainvoke(
+                {"messages": [HumanMessage(task)], "gate_log": []}, _config("live")
+            )
+    for m in state["messages"]:
+        calls = getattr(m, "tool_calls", None)
+        print(f"--- {m.type}" + (f" {json.dumps(calls)}" if calls else ""))
+        print(text_of(m.content)[:2000])
+    print("gate log:", json.dumps(state["gate_log"], indent=1))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -I -m demo")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--replay", type=Path, help="a replay file (demo/replays/*.yaml)")
+    mode.add_argument("--live", metavar="TASK", help="run Claude on this task")
+    parser.add_argument("--check", action="store_true", help="verify a replay run")
+    parser.add_argument("--workdir", type=Path, help="an empty directory (default: a new temp)")
+    args = parser.parse_args(argv)
+    if args.check and not args.replay:
+        parser.error("--check needs --replay")
+    workdir = args.workdir or Path(tempfile.mkdtemp(prefix="preflight-demo-"))
+    if args.replay:
+        return asyncio.run(run_replay(args.replay, workdir, args.check))
+    return asyncio.run(run_live(args.live, workdir))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

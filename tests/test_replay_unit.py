@@ -1,0 +1,433 @@
+"""The demo graph pieces that need no server: routing, the guarded node, the scripted model."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.graph import END
+from mcp import types
+
+from demo.agent import READ_TOOLS, Guarded, route
+from demo.replay import (
+    NOT_REGULAR,
+    ReplayError,
+    ReplayMismatch,
+    ScriptedModel,
+    expected_gate_log,
+    expected_rows,
+    load_replay,
+    manifest,
+    normalize,
+    same,
+    stored_rows,
+    token_leaks,
+)
+from preflight import approval
+from preflight.gate import Verdict, refuse
+
+REPLAY = Path(__file__).resolve().parent.parent / "demo" / "replays" / "cleanup.yaml"
+
+
+def ai(*calls, id="ai-x"):
+    return AIMessage(
+        id=id,
+        content="",
+        tool_calls=[{"id": c[0], "name": c[1], "args": c[2], "type": "tool_call"} for c in calls],
+    )
+
+
+def state(message):
+    return {"messages": [HumanMessage("t"), message], "gate_log": []}
+
+
+def test_route():
+    assert route(state(AIMessage(content="done"))) == END
+    for name in READ_TOOLS:
+        assert route(state(ai(("c", name, {})))) == "tools"
+    assert route(state(ai(("c", "archive", {"item_id": "tmp-1"})))) == "guarded"
+    assert route(state(ai(("c", "write_cypher", {})))) == "guarded"
+    # two read tools in one turn still go to the gate, which refuses both
+    assert route(state(ai(("a", "get_schema", {}), ("b", "read_cypher", {})))) == "guarded"
+
+
+class FakeGate:
+    def __init__(self, check: Verdict, recheck: Verdict | None = None):
+        self._check, self._recheck = check, recheck
+        self.calls: list[tuple] = []
+
+    async def check(self, key, args):
+        self.calls.append(("check", key, args))
+        return self._check
+
+    async def recheck(self, key, verdict):
+        self.calls.append(("recheck", key))
+        return self._recheck or verdict
+
+
+class FakeSession:
+    def __init__(self, result: types.CallToolResult | None = None):
+        self.result = result or types.CallToolResult(
+            content=[types.TextContent(type="text", text='{"archived": ["tmp-1"]}')],
+            structuredContent={"archived": ["tmp-1"]},
+        )
+        self.calls: list[tuple] = []
+
+    async def call_tool(self, name, args, meta=None):
+        self.calls.append((name, args, meta))
+        return self.result
+
+
+ALLOW = Verdict(True, "ALLOW", token="tok.sig", graph_generation=3)
+
+
+def run(node, message):
+    return asyncio.run(node(state(message)))
+
+
+def body(out, i=0):
+    return json.loads(out["messages"][i].content)
+
+
+def test_multi_call_executes_nothing():
+    gate, session = FakeGate(ALLOW), FakeSession()
+    out = run(
+        Guarded(gate, session), ai(("a", "archive", {"item_id": "tmp-1"}), ("b", "get_schema", {}))
+    )
+    assert [(m.tool_call_id, m.name, m.status) for m in out["messages"]] == [
+        ("a", "archive", "error"),
+        ("b", "get_schema", "error"),
+    ]
+    assert [body(out, i)["code"] for i in (0, 1)] == ["MULTI_CALL", "MULTI_CALL"]
+    assert gate.calls == [] and session.calls == []
+    assert [r["code"] for r in out["gate_log"]] == ["MULTI_CALL", "MULTI_CALL"]
+
+
+def test_refusal_is_not_executed_and_carries_evidence():
+    ev = ({"at": "demo://resource/data-protected", "policy": "protected-deny"},)
+    gate, session = FakeGate(refuse("DENY_DESCENDANT", "d", ev)), FakeSession()
+    out = run(Guarded(gate, session), ai(("a", "purge", {"scope_id": "data"})))
+    assert session.calls == []
+    assert gate.calls == [("check", "fixture::purge", {"scope_id": "data"})]
+    assert out["messages"][0].status == "error"
+    assert body(out) == {
+        "allow": False,
+        "code": "DENY_DESCENDANT",
+        "detail": "d",
+        "evidence": list(ev),
+    }
+    assert out["gate_log"][0]["executed"] is False
+
+
+def test_recheck_refusal_is_not_executed():
+    gate, session = FakeGate(ALLOW, refuse("GRAPH_CHANGED", "moved")), FakeSession()
+    out = run(Guarded(gate, session), ai(("a", "archive", {"item_id": "tmp-1"})))
+    assert session.calls == []
+    assert body(out)["code"] == "GRAPH_CHANGED"
+
+
+def test_allowed_call_sends_the_token_in_meta_only():
+    seen = []
+    gate, session = FakeGate(ALLOW), FakeSession()
+    out = run(
+        Guarded(gate, session, on_token=seen.append), ai(("a", "archive", {"item_id": "tmp-1"}))
+    )
+    assert session.calls == [("archive", {"item_id": "tmp-1"}, {approval.META_KEY: "tok.sig"})]
+    assert seen == ["tok.sig"]
+    assert body(out) == {"allow": True, "code": "ALLOW", "result": {"archived": ["tmp-1"]}}
+    assert "tok" not in json.dumps(out["gate_log"]) + out["messages"][0].content
+
+
+def test_server_refusal_keeps_its_code():
+    err = types.CallToolResult(
+        content=[types.TextContent(type="text", text='{"code": "TOKEN_EXPIRED", "detail": "x"}')],
+        isError=True,
+    )
+    out = run(
+        Guarded(FakeGate(ALLOW), FakeSession(err)), ai(("a", "archive", {"item_id": "tmp-1"}))
+    )
+    assert out["messages"][0].status == "error"
+    assert body(out)["code"] == "TOKEN_EXPIRED"
+    assert out["gate_log"][0]["executed"] is True  # the server was asked
+
+
+def test_unknown_tool_is_refused_without_asking_anyone():
+    gate, session = FakeGate(ALLOW), FakeSession()
+    out = run(Guarded(gate, session), ai(("a", "write_cypher", {"statement": "CREATE (n)"})))
+    assert body(out)["code"] == "UNKNOWN_TOOL"
+    assert gate.calls == [] and session.calls == []
+
+
+# --- the replay file and the scripted model ---
+
+
+def test_repo_replay_loads():
+    replay = load_replay(REPLAY)
+    assert replay.source == "scripted"
+    assert [t.id for t in replay.threads] == ["multi-call", "cleanup"]
+
+
+def _write(tmp_path, data) -> Path:
+    path = tmp_path / "r.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+UUID = "5edb8288-e157-40ca-b2a7-74b356e6a3b3"
+FILES = {"dirs": [], "files": {}}
+
+
+def _thread(steps, files=FILES):
+    thread = {"id": "t", "task": "do it", "steps": steps, "files": files}
+    return {"source": "scripted", "threads": [thread]}
+
+
+GOOD = {"allow": True, "code": "ALLOW", "result": {"archived": ["tmp-1"]}}
+CALL = {"id": "ai-1", "tool_calls": [{"id": "c1", "name": "archive", "args": {"item_id": "tmp-1"}}]}
+ROW = {"tool_call_id": "c1", "name": "archive", "status": "success", "content": GOOD}
+DONE = {"id": "ai-2", "content": "ok"}
+
+
+@pytest.mark.parametrize(
+    "data, message",
+    [
+        ({"source": "made-up", "threads": []}, "source"),
+        (_thread([{"ai": CALL}]), "last step"),
+        (_thread([{"ai": CALL}, {"ai": DONE}]), "must answer"),
+        (
+            _thread([{"ai": CALL}, {"expect": [ROW | {"tool_call_id": "c9"}], "ai": DONE}]),
+            "must answer",
+        ),
+        (_thread([{"ai": CALL}, {"expect": [ROW | {"code": "ALLOW"}], "ai": DONE}]), "exactly"),
+        (_thread([{"ai": CALL}, {"expect": [{"tool_call_id": "c1"}], "ai": DONE}]), "exactly"),
+        (_thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}], files=None), "files"),
+        (_thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}], files={"files": {}}), "files"),
+    ],
+)
+def test_malformed_replays_are_refused(tmp_path, data, message):
+    with pytest.raises(ReplayError, match=message):
+        load_replay(_write(tmp_path, data))
+
+
+def _model(tmp_path):
+    data = _thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}])
+    thread = load_replay(_write(tmp_path, data)).threads[0]
+    return ScriptedModel(thread=thread, instance_id=UUID)
+
+
+def tool(content, **over):
+    fields = {"tool_call_id": "c1", "name": "archive", "status": "success"} | over
+    text = content if isinstance(content, str) else json.dumps(content)
+    return ToolMessage(content=text, **fields)
+
+
+def test_scripted_model_follows_a_matching_run(tmp_path):
+    model = _model(tmp_path)
+    first = model.invoke([HumanMessage("do it")])
+    assert first.id == "ai-1" and first.tool_calls[0]["id"] == "c1"
+    second = model.invoke([HumanMessage("do it"), first, tool(GOOD)])
+    assert (second.id, second.content) == ("ai-2", "ok")
+    with pytest.raises(ReplayMismatch, match="after the last step"):
+        model.invoke([HumanMessage("do it"), first, tool(GOOD), second])
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        tool(GOOD, tool_call_id="c2"),
+        tool(GOOD, name="purge"),
+        tool(GOOD, status="error"),
+        tool(GOOD | {"code": "DENY_ANCESTOR"}),
+        tool(GOOD | {"allow": False}),  # Codex R1: a field outside the old projection
+        tool(GOOD | {"detail": "extra"}),
+        tool(GOOD | {"result": {"archived": []}}),
+        tool(GOOD | {"evidence": [{"at": "x", "policy": "y"}]}),
+        tool("not json"),
+    ],
+)
+def test_scripted_model_stops_on_a_diverging_result(tmp_path, message):
+    model = _model(tmp_path)
+    first = model.invoke([HumanMessage("do it")])
+    with pytest.raises(ReplayMismatch, match="tool results differ"):
+        model.invoke([HumanMessage("do it"), first, message])
+
+
+def test_scripted_model_stops_on_a_missing_or_extra_result(tmp_path):
+    model = _model(tmp_path)
+    first = model.invoke([HumanMessage("do it")])
+    with pytest.raises(ReplayMismatch):
+        model.invoke([HumanMessage("do it"), first])
+    model = _model(tmp_path)
+    first = model.invoke([HumanMessage("do it")])
+    with pytest.raises(ReplayMismatch, match="tool results differ"):
+        model.invoke([HumanMessage("do it"), first, tool(GOOD), tool(GOOD)])
+
+
+def test_scripted_model_checks_the_task(tmp_path):
+    with pytest.raises(ReplayMismatch, match="task"):
+        _model(tmp_path).invoke([HumanMessage("something else")])
+
+
+def test_comparison_is_json_typed():
+    # Codex R2: Python equality took 0 for false and true for 1
+    assert same({"allow": False, "count": 1}, {"allow": False, "count": 1})
+    assert not same({"allow": 0}, {"allow": False})
+    assert not same({"count": True}, {"count": 1})
+    assert not same({"count": 1.0}, {"count": 1})
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        tool(GOOD | {"allow": 1}),
+        tool({"allow": True, "code": "ALLOW", "result": {"archived": [1]}}),
+    ],
+)
+def test_scripted_model_tells_json_types_apart(tmp_path, message):
+    model = _model(tmp_path)
+    first = model.invoke([HumanMessage("do it")])
+    with pytest.raises(ReplayMismatch, match="tool results differ"):
+        model.invoke([HumanMessage("do it"), first, message])
+
+
+OTHER = "11111111-2222-4333-8444-555555555555"
+
+
+def test_normalize_read_cypher_drops_only_its_measured_timings():
+    body = {"elapsed_ms": 0.1, "plan_cache": "miss", "rows": [{"elapsed_ms": 1}], "audit_ms": 2}
+    assert normalize("read_cypher", body, UUID) == {"rows": [{"elapsed_ms": 1}], "audit_ms": 2}
+    # Codex R2: another tool's *_ms key (here a schema label) is never dropped
+    schema = {"audit_ms": {"type": "node", "count": 1}}
+    assert normalize("get_schema", schema, UUID) == schema
+    assert normalize("archive", {"plan_cache": "x"}, UUID) == {"plan_cache": "x"}
+
+
+def test_normalize_replaces_only_this_runs_instance_id():
+    body = {"graph_instance_id": UUID, "graph_state": {"instance_id": UUID, "generation": 2}}
+    assert normalize("eligible_tools", body, UUID) == {
+        "graph_instance_id": "<instance>",
+        "graph_state": {"instance_id": "<instance>", "generation": 2},
+    }
+    # Codex R2: two different ids must not both become the placeholder
+    mixed = {"graph_instance_id": UUID, "graph_state": {"instance_id": OTHER}}
+    assert normalize("eligible_tools", mixed, UUID) == {
+        "graph_instance_id": "<instance>",
+        "graph_state": {"instance_id": OTHER},
+    }
+    # only toolgraph's tools are touched
+    assert normalize("get_schema", {"instance_id": UUID}, UUID) == {"instance_id": UUID}
+
+
+def test_manifest_sees_contents_extra_files_and_symlinks(tmp_path):
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "a").write_text("demo file a\n")
+    expected = {"dirs": ["tree"], "files": {"tree/a": "demo file a\n"}}
+    assert manifest(tmp_path) == expected
+    (tmp_path / "tree" / "a").write_text("")
+    assert manifest(tmp_path) != expected
+    (tmp_path / "tree" / "a").write_text("demo file a\n")
+    (tmp_path / "tree" / "b").write_text("x")
+    assert manifest(tmp_path) != expected
+    (tmp_path / "tree" / "b").unlink()
+    (tmp_path / "tree" / "link").symlink_to(tmp_path / "tree" / "a")
+    (tmp_path / "dirlink").symlink_to(tmp_path / "tree", target_is_directory=True)
+    got = manifest(tmp_path)
+    assert got["files"]["tree/link"] == NOT_REGULAR
+    assert got["files"]["dirlink"] == NOT_REGULAR and "dirlink" not in got["dirs"]
+    (tmp_path / "tree" / "link").unlink()
+    (tmp_path / "dirlink").unlink()
+    (tmp_path / "tree" / "a").write_bytes(b"\xff")
+    assert manifest(tmp_path)["files"]["tree/a"].startswith("<not utf-8: sha256 ")
+
+
+def test_manifest_fails_on_a_directory_it_cannot_read(tmp_path):
+    hidden = tmp_path / "archive"
+    hidden.mkdir()
+    (hidden / "x").write_text("unexpected")
+    hidden.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            manifest(tmp_path)
+    finally:
+        hidden.chmod(0o700)
+
+
+def test_expected_gate_log_follows_routing():
+    replay = load_replay(REPLAY)
+    multi, cleanup = (expected_gate_log(t) for t in replay.threads)
+    assert [(r["tool_call_id"], r["tool"], r["code"], r["executed"]) for r in multi] == [
+        ("call-m1", None, "MULTI_CALL", False),
+        ("call-m2", None, "MULTI_CALL", False),
+    ]
+    assert [(r["tool_call_id"], r["tool"], r["code"], r["executed"]) for r in cleanup] == [
+        ("call-c4", "fixture::purge", "DENY_DESCENDANT", False),
+        ("call-c5", "fixture::list_stale", "ALLOW", True),
+        ("call-c6", "fixture::archive", "ALLOW", True),
+        ("call-c7", "fixture::purge", "ALLOW", True),
+    ]
+    assert cleanup[0]["evidence"] == [
+        {"at": "demo://resource/data-protected", "policy": "protected-deny"}
+    ]
+
+
+def test_token_leaks_finds_a_token_or_its_signature(tmp_path):
+    token = approval.issue(
+        approval.new_key(), tool="fixture::archive", args={}, table_digest="d", graph_generation=1
+    )
+    clean, whole, sig = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    clean.write_bytes(b"nothing here")
+    whole.write_bytes(b"x" + token.encode() + b"y")
+    sig.write_bytes(token.rsplit(".", 1)[1].encode())
+    assert token_leaks([clean, tmp_path / "missing"], [token]) == []
+    assert token in token_leaks([whole], [token])
+    assert token_leaks([sig], [token]) == [token.rsplit(".", 1)[1]]
+
+
+def with_invalid(message: AIMessage, *invalid: tuple) -> AIMessage:
+    message.invalid_tool_calls = [
+        {"id": i, "name": n, "args": raw, "error": "bad json", "type": "invalid_tool_call"}
+        for i, n, raw in invalid
+    ]
+    return message
+
+
+def test_invalid_calls_count_toward_the_one_call_rule():
+    # Codex R3: a valid archive next to a malformed purge must not run
+    mixed = with_invalid(ai(("a", "archive", {"item_id": "tmp-1"})), ("b", "purge", "{oops"))
+    assert route(state(mixed)) == "guarded"
+    gate, session = FakeGate(ALLOW), FakeSession()
+    out = run(Guarded(gate, session), mixed)
+    assert [(m.tool_call_id, body(out, i)["code"]) for i, m in enumerate(out["messages"])] == [
+        ("a", "MULTI_CALL"),
+        ("b", "MULTI_CALL"),
+    ]
+    assert gate.calls == [] and session.calls == []
+    # a valid read tool next to a malformed call does not go to the ToolNode either
+    read = with_invalid(ai(("a", "get_schema", {})), ("b", "read_cypher", "{"))
+    assert route(state(read)) == "guarded"
+
+
+def test_a_single_invalid_call_is_refused_without_asking_anyone():
+    only = with_invalid(AIMessage(id="x", content=""), (None, "archive", "{"))
+    assert route(state(only)) == "guarded"  # not END: the call needs an answer
+    gate, session = FakeGate(ALLOW), FakeSession()
+    out = run(Guarded(gate, session), only)
+    assert (out["messages"][0].tool_call_id, body(out)["code"]) == ("invalid-0", "INVALID_CALL")
+    assert out["messages"][0].status == "error"
+    assert gate.calls == [] and session.calls == []
+
+
+def test_stored_rows_see_dropped_metadata():
+    thread = load_replay(REPLAY).threads[0]
+    live = [thread.human] + [s.ai for s in thread.steps]
+    # (tool messages left out: only the AI rows are compared here)
+    rows = [r for r in stored_rows(live, UUID) if r["type"] != "tool"]
+    want = [r for r in expected_rows(thread) if r["type"] != "tool"]
+    assert rows == want
+    assert want[1]["response_metadata"] == {"replay": "ai-m1"}
+    stripped = [m.model_copy(update={"response_metadata": {}}) for m in live]
+    assert [r for r in stored_rows(stripped, UUID) if r["type"] != "tool"] != want

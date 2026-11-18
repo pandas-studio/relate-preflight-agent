@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Replay the demo offline and verify it: a fresh Relate store and servers, the
+# pipeline, toolgraph, the fixture server and the gate all run for real; only
+# the model turns come from the file. No API key is read.
+#   scripts/replay [--workdir DIR] [replay-file]   (default demo/replays/cleanup.yaml)
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+workdir=()
+if [[ "${1:-}" == "--workdir" ]]; then workdir=(--workdir "$2"); shift 2; fi
+file="${1:-$REPO/demo/replays/cleanup.yaml}"
+cd "$REPO"
+exec env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+  "$REPO/.venv/bin/python" -I -m demo --replay "$file" --check ${workdir[@]+"${workdir[@]}"}

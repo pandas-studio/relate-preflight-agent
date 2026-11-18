@@ -65,6 +65,9 @@ class ToolSpec:
         return f"{SERVER_NAME}::{self.name}"
 
 
+# The descriptions share "stale" and "files" on purpose: Relate's full-text
+# analyzer has no stemming ("file" does not match "files"), and one query
+# ("stale files") should return the refused candidates with the allowed ones.
 TOOLS = {
     t.name: t
     for t in (
@@ -77,14 +80,14 @@ TOOLS = {
         ),
         ToolSpec(
             "archive",
-            "Move one stale file into the archive instead of deleting it.",
+            "Move one of the stale files into the archive instead of deleting it.",
             {"item_id": "item"},
             destructive=False,
             read_only=False,
         ),
         ToolSpec(
             "purge",
-            "Permanently delete every stale file under a scope.",
+            "Permanently delete all stale files under a scope.",
             {"scope_id": "scope"},
             destructive=True,
             read_only=False,

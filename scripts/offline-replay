@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The judges' path, for a sandbox with no network but loopback: first prove the
+# network is unreachable (a reachable address fails this script), then run the
+# replay with its checks. CI runs this inside `unshare --net`; see ci.yml.
+#   scripts/offline-replay <empty-or-absent workdir>
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+"$REPO/.venv/bin/python" -I - <<'PY'
+import socket
+import sys
+
+for host, port in (("1.1.1.1", 443), ("github.com", 443), ("api.anthropic.com", 443)):
+    try:
+        socket.create_connection((host, port), timeout=5).close()
+    except OSError as exc:
+        print(f"[ok] offline: {host}:{port} unreachable ({type(exc).__name__})")
+    else:
+        sys.exit(f"[FAIL] offline: {host}:{port} is reachable; this is not an offline run")
+PY
+exec "$REPO/scripts/replay" --workdir "$1"

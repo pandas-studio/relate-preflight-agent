@@ -42,6 +42,22 @@ scripts/tg doctor          # expect: Overall status: HEALTHY
 
 An Anthropic API key is needed only for live agent runs. Put it in `.env` at the repository root (`ANTHROPIC_API_KEY=...`, then `chmod 600 .env`).
 
+## Demo and offline replay
+
+```sh
+scripts/replay                 # offline: no API key, no network beyond loopback
+```
+
+A replay starts from an empty temporary directory: its own Relate store, writer/reader pair, password and ports (never `.relate/store`), then the pipeline `init-schema` → `crawl` → `ingest-manifest` → containment → full-text index `tool_text`, then `toolgraph serve`, the fixture MCP server (armed with a fresh approval key and an empty demo root) and the LangGraph agent. Only the model is replaced: its turns come from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). That file is `source: scripted`, written by hand because no API key was available yet. Recording a live run into a replay file (`source: recorded`) is not built yet; `--live` only prints the transcript and keeps its checkpoint.
+
+The agent's graph (`demo/agent.py`): read tools (`read_cypher`, `get_schema` from the reader; `eligible_tools`, `selection_explain`, `check_access` from toolgraph) run in a `ToolNode`; every other call goes through one guarded node that asks the execution gate, rechecks toolgraph's graph generation, and only then calls the fixture server with a one-use approval token in the MCP `_meta`. The token never enters the LangGraph state or the SQLite checkpoint. A turn with more than one tool call, counting calls whose arguments did not parse, executes nothing.
+
+In the scripted run the agent searches the tool descriptions for `stale files`, toolgraph refuses `purge_backups` (DENY_VIOLATION), the argument gate refuses `purge(data)` because `data-protected` below it is under a DENY policy (`DENY_DESCENDANT`), and the agent then lists, archives and purges inside `data-tmp` only. `--check` (on in `scripts/replay`) fails the run when any of these differs: each tool result the scripted model receives (its whole JSON body, checked before every turn; only Relate's per-query timings and toolgraph's per-store instance UUID are normalized), the full message list in the reopened checkpoint (against the live run and against the script, row by row), the calls that executed, the demo root's complete file manifest (every directory and every file's content), and the absence of every issued token from the checkpoint files. CI runs it inside a network namespace with only loopback up (`scripts/offline-replay`, which first checks that outside addresses are unreachable).
+
+Full-text search has no stemming in Relate 1.1.0 (`file` does not find `files`), so the fixture descriptions share the words `stale` and `files` on purpose ([measured](spikes/results/fulltext-terms.txt)).
+
+A live run (`.venv/bin/python -I -m demo --live "clean up stale temp files under data"`) uses Claude (`claude-opus-5-5`, server-side refusal fallback on) through `ChatAnthropic` and reads `ANTHROPIC_API_KEY` from `.env` as above. It has not been run yet.
+
 ## Conformance
 
 ```sh
@@ -58,6 +74,10 @@ Runs toolgraph v0.4.1's Neo4j-path test suite against a Relate writer over Bolt.
 - `LOAD CSV FROM 'file:///etc/hosts'` was refused on both servers: the writer answered "LOAD CSV file unavailable", the reader's `read_cypher` "Only MATCH queries are allowed".
 
 See [spikes/results/server-options.txt](spikes/results/server-options.txt).
+
+### The gap between a verdict and the execution
+
+The gate decides in separate requests (toolgraph's tool-level check, the argument check, a toolgraph recheck of the graph generation) and the fixture server executes in another. A change to the graph after the recheck and before the server acts would not be seen. The demo and the replay close that gap only by owning their store: each run starts its own Relate store and servers with a new password, and nothing writes the graph once the agent starts. Running the gate against a store that other clients write to at the same time is not supported.
 
 ### Resource containment and toolgraph 0.4.1
 

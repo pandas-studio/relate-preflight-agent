@@ -1,0 +1,19 @@
+# spikes/probe_fulltext.py, measured 2026-11-19 on macOS arm64, Relate CLI v1.1.0 writer/reader pair, toolgraph 0.4.1
+     description list_stale: List the stale files under a scope, by resource ID.
+     description archive: Move one of the stale files into the archive instead of deleting it.
+     description purge: Permanently delete all stale files under a scope.
+     description purge_backups: Permanently delete all backup files to free space.
+[ok] IF NOT EXISTS a second time: "accepted"
+[ok] plain CREATE after it: "IndexAlreadyExists"
+[ok] 'Clean up the stale temp files under data.' -> 'stale files': ["fixture::purge", "fixture::list_stale", "fixture::archive", "fixture::purge_backups"]
+[ok] 'Clean up the stale temp files under data.' -> 'stale': ["fixture::purge", "fixture::list_stale", "fixture::archive"]
+[ok] 'Clean up the stale temp files under data.' -> 'Stale': ["fixture::purge", "fixture::list_stale", "fixture::archive"]
+[ok] 'Clean up the stale temp files under data.' -> 'temp': []
+[ok] 'Clean up the stale temp files under data.' -> 'file': []
+[ok] 'Free some space by deleting old backups.' -> 'backups': []
+[ok] 'Free some space by deleting old backups.' -> 'backup': ["fixture::purge_backups"]
+[ok] 'Free some space by deleting old backups.' -> 'delete': ["fixture::purge", "fixture::purge_backups"]
+[ok] 'Free some space by deleting old backups.' -> 'deleting': ["fixture::archive"]
+[ok] '(empty query)' -> '': []
+RESULT: PASS
+probe exit=0

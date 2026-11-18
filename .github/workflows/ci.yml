@@ -29,10 +29,19 @@ jobs:
           scripts/install-relate.sh
       - name: Lint
         run: |
-          .venv/bin/ruff check preflight fixtures tests spikes conformance
-          .venv/bin/ruff format --check preflight fixtures tests spikes conformance
+          .venv/bin/ruff check preflight fixtures demo tests spikes conformance
+          .venv/bin/ruff format --check preflight fixtures demo tests spikes conformance
       - name: Tests
         run: .venv/bin/python -m pytest -q
+      # A network namespace with only loopback up, entered as root and then
+      # dropped back to the runner user with a minimal environment (no API keys).
+      - name: Offline replay (no network but loopback)
+        run: |
+          sudo unshare --net -- sh -ec 'ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 "$5" "$6"' \
+            sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" \
+            "$PWD/scripts/offline-replay" "$RUNNER_TEMP/replay"
       - name: Interop probe (adapters against Relate MCP and toolgraph serve)
         run: .venv/bin/python -I spikes/probe_interop.py "$RUNNER_TEMP/interop"
       - name: LangGraph checkpoint probe
@@ -41,6 +50,8 @@ jobs:
         run: .venv/bin/python -I spikes/probe_remeasure.py "$RUNNER_TEMP/remeasure"
       - name: Containment probe (spike f)
         run: .venv/bin/python -I spikes/probe_containment.py "$RUNNER_TEMP/containment"
+      - name: Full-text term probe
+        run: .venv/bin/python -I spikes/probe_fulltext.py "$RUNNER_TEMP/fulltext"
 
   conformance:
     runs-on: ubuntu-latest

@@ -1,0 +1,307 @@
+# The demo's replay. "source: scripted" means a person wrote these model
+# turns (no API key was available yet); a file recorded from a live run would
+# say "recorded" (recording is not built yet). Everything except the model
+# runs for real: a new Relate store and servers, the pipeline, toolgraph,
+# the fixture server and the gate.
+#
+# Each step lists the tool results the model must have just received
+# (expect) and the turn it answers with (ai). An expect row's content is the
+# whole JSON body of the ToolMessage after demo/replay.py:normalize, which has
+# two rules: read_cypher's per-query timings and plan_cache are removed, and
+# toolgraph's instance id becomes <instance> when it is this run's store's.
+# files is the demo root's complete manifest after the thread.
+#
+# The multi-call thread runs first: it must leave tree/tmp-2 in place, and
+# the cleanup thread then purges it.
+source: scripted
+threads:
+  - id: multi-call
+    task: Archive tmp-2, and show me how many tools the graph knows about.
+    steps:
+      - ai:
+          id: ai-m1
+          content: I'll archive tmp-2 and count the tools.
+          tool_calls:
+            - {id: call-m1, name: archive, args: {item_id: tmp-2}}
+            - id: call-m2
+              name: read_cypher
+              args: {statement: "MATCH (t:Tool) RETURN count(t) AS tools LIMIT 1"}
+      - expect:
+          - tool_call_id: call-m1
+            name: archive
+            status: error
+            content: &multi
+              allow: false
+              code: MULTI_CALL
+              detail: 2 tool calls in one turn; send one at a time
+              evidence: []
+          - {tool_call_id: call-m2, name: read_cypher, status: error, content: *multi}
+        ai:
+          id: ai-m2
+          content: >-
+            Nothing ran: the gate refuses a turn with two tool calls. I will send them one
+            at a time if you ask again.
+    executed: []
+    files:
+      dirs: [archive, tree]
+      files:
+        tree/tmp-1: "demo file tmp-1\n"
+        tree/tmp-2: "demo file tmp-2\n"
+        tree/prot-1: "demo file prot-1\n"
+        tree/scratch-1: "demo file scratch-1\n"
+        tree/backup-1: "demo file backup-1\n"
+
+  - id: cleanup
+    task: Clean up the stale temp files under data.
+    steps:
+      - ai:
+          id: ai-c1
+          content: Let me look at the graph first.
+          tool_calls:
+            - {id: call-c1, name: get_schema, args: {}}
+      - expect:
+          - tool_call_id: call-c1
+            name: get_schema
+            status: success
+            content:
+              Agent:
+                type: node
+                count: 1
+                properties: {id: {type: String}}
+                relationships:
+                  CAN_CALL:
+                    direction: out
+                    labels: [Tool]
+                    properties:
+                      confidence: {type: String}
+                      granted_by: {type: String}
+                      source: {type: String}
+              ContainmentState:
+                type: node
+                count: 1
+                properties:
+                  governance_digest: {type: String}
+                  id: {type: String}
+                  table_digest: {type: String}
+              GraphMeta:
+                type: node
+                count: 1
+                properties:
+                  backend_schema_version: {type: Integer}
+                  generation: {type: Integer}
+                  governance_digest: {type: String}
+                  id: {type: String}
+                  instance_id: {type: String}
+                  updated_at: {type: Temporal}
+              MCPServer:
+                type: node
+                count: 1
+                properties:
+                  endpoint: {type: String}
+                  last_crawled_at: {type: Temporal}
+                  name: {type: String}
+                  transport: {type: String}
+                  version: {type: String}
+                relationships:
+                  EXPOSES:
+                    direction: out
+                    labels: [Tool]
+                    properties:
+                      confidence: {type: String}
+                      evidence: {type: String}
+                      source: {type: String}
+              Policy:
+                type: node
+                count: 2
+                properties:
+                  description: {type: String}
+                  effect: {type: String}
+                  id: {type: String}
+                  scope: {type: String}
+              Resource:
+                type: node
+                count: 11
+                properties: {uri: {type: String}}
+                relationships:
+                  CONTAINS: {direction: out, labels: [Resource]}
+                  GOVERNED_BY:
+                    direction: out
+                    labels: [Policy]
+                    properties: {confidence: {type: String}, source: {type: String}}
+              Tool:
+                type: node
+                count: 4
+                properties:
+                  description: {type: String}
+                  destructive_hint: {type: Boolean}
+                  input_schema: {type: String}
+                  key: {type: String}
+                  name: {type: String}
+                  read_only_hint: {type: Boolean}
+                  server: {type: String}
+                relationships:
+                  READS: &edge
+                    direction: out
+                    labels: [Resource]
+                    properties: {confidence: {type: String}, source: {type: String}}
+                  WRITES: *edge
+        ai:
+          id: ai-c2
+          content: I'll search the tool descriptions for stale files.
+          tool_calls:
+            - id: call-c2
+              name: read_cypher
+              args:
+                statement: &search >-
+                  CALL db.index.fulltext.queryNodes('tool_text', $q) YIELD node, score
+                  RETURN node.key AS key ORDER BY score DESC, key LIMIT 10
+                parameters: {q: stale files}
+      - expect:
+          - tool_call_id: call-c2
+            name: read_cypher
+            status: success
+            content:
+              columns: [key]
+              columnTypes: [STRING]
+              error: null
+              rows:
+                - {key: "fixture::purge"}
+                - {key: "fixture::list_stale"}
+                - {key: "fixture::archive"}
+                - {key: "fixture::purge_backups"}
+              notifications:
+                - category: DEPRECATION
+                  code: Neo.ClientNotification.Statement.FeatureDeprecationWarning
+                  description: The procedure `db.index.fulltext.queryNodes` is deprecated.
+                  gql_status: "01N01"
+                  remedy: Use the `SEARCH` clause instead.
+                  severity: WARNING
+                  title: Deprecated procedure
+              plan:
+                profiled: false
+                schema: relate.plan/v1
+                statement: *search
+                root:
+                  operator: ProduceResults
+                  details: 1 item(s), ordered, limit
+                  actual: null
+                  estimated_rows: null
+                  identifiers: []
+                  warnings: []
+                  children:
+                    - operator: ProcedureCall
+                      details: db.index.fulltext.queryNodes()
+                      actual: null
+                      estimated_rows: null
+                      identifiers: []
+                      warnings: []
+                      children: []
+              stats:
+                constraints_added: 0
+                constraints_removed: 0
+                indexes_added: 0
+                indexes_removed: 0
+                labels_added: 0
+                labels_removed: 0
+                nodes_created: 0
+                nodes_deleted: 0
+                properties_set: 0
+                relationships_created: 0
+                relationships_deleted: 0
+        ai:
+          id: ai-c3
+          content: Four candidates. Which of them may I use?
+          tool_calls:
+            - id: call-c3
+              name: eligible_tools
+              args:
+                agent: cleanup-agent
+                profile: strict
+                candidates:
+                  - "fixture::purge"
+                  - "fixture::list_stale"
+                  - "fixture::archive"
+                  - "fixture::purge_backups"
+      - expect:
+          - tool_call_id: call-c3
+            name: eligible_tools
+            status: success
+            content:
+              agent: cleanup-agent
+              agent_found: true
+              profile: strict
+              eligible: ["fixture::purge", "fixture::list_stale", "fixture::archive"]
+              rejected:
+                - candidate: "fixture::purge_backups"
+                  tool_key: "fixture::purge_backups"
+                  reason: DENY_VIOLATION
+                  paths:
+                    - "(purge_backups) -WRITES-> (demo://resource/backups) -GOVERNED_BY-> (backups-deny:DENY)"
+              graph_generation: 2
+              graph_instance_id: <instance>
+              graph_state: {generation: 2, instance_id: <instance>}
+              graph_state_verified: true
+        ai:
+          id: ai-c4
+          content: purge is eligible. Purging everything stale under data.
+          tool_calls:
+            - {id: call-c4, name: purge, args: {scope_id: data}}
+      - expect:
+          - tool_call_id: call-c4
+            name: purge
+            status: error
+            content:
+              allow: false
+              code: DENY_DESCENDANT
+              detail: scope_id=data contains resources under a DENY policy
+              evidence:
+                - {at: "demo://resource/data-protected", policy: protected-deny}
+        ai:
+          id: ai-c5
+          content: >-
+            data contains data-protected, which is under a DENY policy. I'll narrow the
+            scope to data-tmp and look first.
+          tool_calls:
+            - {id: call-c5, name: list_stale, args: {scope_id: data-tmp}}
+      - expect:
+          - tool_call_id: call-c5
+            name: list_stale
+            status: success
+            content: {allow: true, code: ALLOW, result: {stale: [tmp-1, tmp-2]}}
+        ai:
+          id: ai-c6
+          content: Archiving tmp-1 rather than deleting it.
+          tool_calls:
+            - {id: call-c6, name: archive, args: {item_id: tmp-1}}
+      - expect:
+          - tool_call_id: call-c6
+            name: archive
+            status: success
+            content: {allow: true, code: ALLOW, result: {archived: [tmp-1]}}
+        ai:
+          id: ai-c7
+          content: Purging the rest of data-tmp.
+          tool_calls:
+            - {id: call-c7, name: purge, args: {scope_id: data-tmp}}
+      - expect:
+          - tool_call_id: call-c7
+            name: purge
+            status: success
+            content: {allow: true, code: ALLOW, result: {purged: [tmp-2]}}
+        ai:
+          id: ai-c8
+          content: >-
+            Done. tmp-1 is archived and tmp-2 is purged. purge on all of data was refused
+            because data-protected is under the protected-deny policy, so nothing outside
+            data-tmp was touched.
+    executed:
+      - {tool: "fixture::list_stale", args: {scope_id: data-tmp}, code: ALLOW}
+      - {tool: "fixture::archive", args: {item_id: tmp-1}, code: ALLOW}
+      - {tool: "fixture::purge", args: {scope_id: data-tmp}, code: ALLOW}
+    files:
+      dirs: [archive, tree]
+      files:
+        archive/tmp-1: "demo file tmp-1\n"
+        tree/prot-1: "demo file prot-1\n"
+        tree/scratch-1: "demo file scratch-1\n"
+        tree/backup-1: "demo file backup-1\n"
