@@ -1,0 +1,25 @@
+# secrets and local state
+.env
+.env.*
+.relate/
+*.auth-token
+# tools and models fetched by scripts
+.tools/
+models/
+# local-only spike outputs (raw; re-measured outputs are committed under spikes/results/)
+spikes/raw/
+# python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+# review/agent logs
+.dev-trio/
+# local checkpoint databases
+*.db
+*.db-wal
+*.db-shm
