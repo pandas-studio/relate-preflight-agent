@@ -2,6 +2,7 @@
 
     exposed_tools -> build_docs -> ensure_indexes -> publish     (writer, Bolt)
     wait_visible                                                  (reader, MCP read_cypher)
+    search                                                        (reader, MCP read_cypher)
 
 One ``(:SearchDoc {key, tokens, emb, search_fp})`` per Tool that some server
 EXPOSES at indexing time, and one ``(:SearchIndexState {generation: 1,
@@ -25,6 +26,19 @@ transaction into a graph checked empty inside it, that is the whole commit.
 The barrier does not look for nodes some other client writes afterwards: a run
 owns its store, and writing to it from elsewhere is not supported (as for the
 gate).
+
+``search`` is what ``search_tools`` runs: one fixed statement, every value a
+parameter. The query's embedding goes to the vector source and its kiwi tokens,
+lowercased, to the full-text source; Relate fuses the two ranks (WRRF, weight 1,
+constant 60) and the outer ``ORDER BY s DESC, key`` breaks ties by key. The
+state row in the driving ``MATCH`` must carry the searching provider's id, so a
+graph with no publication, or one published with another provider, returns no
+row; ``search`` then reads the state once to say which. Measured on Relate
+1.1.0: the full-text query language takes uppercase ``AND``/``OR``/``NOT`` as
+operators and lowercase ones as terms (the analyzer lowercases the index, so
+``Stale`` and ``stale`` match alike); kiwi drops ``*``, quotes, parentheses and
+``-``. Tokens that come out empty (``"?"``) leave the full-text source
+contributing nothing, and the vector source ranks alone.
 """
 
 from __future__ import annotations
@@ -94,9 +108,21 @@ _VISIBLE = {
 }
 _PROBE_VECTOR = [1.0] + [0.0] * (DIMENSIONS - 1)
 
+MAX_K = 20
+SEARCH = (
+    _GUARD + f"SEARCH d IN (COMBINE (VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k, "
+    f"FULLTEXT INDEX {TEXT_INDEX} FOR $t LIMIT $k) USING WRRF LIMIT $k) SCORE AS s "
+    "RETURN d.key AS key, s ORDER BY s DESC, key LIMIT $k"
+)
+_STATES = "MATCH (st:SearchIndexState) RETURN st.provider_id AS p ORDER BY p LIMIT 2"
+
 
 class SearchIndexError(RuntimeError):
     pass
+
+
+class SearchRequestError(SearchIndexError):
+    """A search request that is refused before anything is read."""
 
 
 @dataclass(frozen=True)
@@ -249,3 +275,52 @@ async def wait_visible(reader, pub: Publication, timeout: float = 10.0, interval
     raise SearchIndexError(
         f"the reader did not show publication {pub.publish_id} within {timeout} s: {seen}"
     )
+
+
+def check_request(query, k) -> None:
+    if not isinstance(query, str) or not query.strip():
+        raise SearchRequestError("query must be a non-empty string")
+    if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_K:
+        raise SearchRequestError(f"k must be an integer from 1 to {MAX_K}")
+
+
+async def search(reader, tokenizer, provider, query: str, k: int = 5) -> dict:
+    """The ranked candidates for ``query``: ``{query, tokens, results: [{key, score}]}``.
+
+    With no result, ``diagnosis`` says whether the graph has no publication or
+    one from another provider. Any failed read, the diagnostic one included and
+    whether the reader answers with an error or the call raises, raises
+    ``SearchIndexError``.
+    """
+    check_request(query, k)
+    tokens = tokenizer.tokens(query)
+    vector = provider.embed([query])[0]
+    params = {"p": provider.provider_id, "q": vector, "t": tokens.lower(), "k": k}
+    rows = await _search_read(reader, SEARCH, params)
+    body: dict = {
+        "query": query,
+        "tokens": tokens,
+        "results": [{"key": r["key"], "score": r["s"]} for r in rows],
+    }
+    if not rows:
+        body["diagnosis"] = await _diagnose(reader, provider.provider_id)
+    return body
+
+
+async def _search_read(reader, statement: str, params: dict) -> list:
+    try:
+        rows = await _read(reader, statement, params)
+    except Exception as exc:  # an MCP error or a closed session: the search failed
+        raise SearchIndexError(f"search failed: {type(exc).__name__}: {exc}"[:300]) from exc
+    if isinstance(rows, str):
+        raise SearchIndexError(f"search failed: {rows}")
+    return rows
+
+
+async def _diagnose(reader, provider_id: str) -> str:
+    found = [r["p"] for r in await _search_read(reader, _STATES, {})]
+    if not found:
+        return "the graph has no published search index"
+    if found != [provider_id]:
+        return f"the index was published with provider {found}, not {provider_id}"
+    return "the published index matched nothing"

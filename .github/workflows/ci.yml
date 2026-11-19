@@ -50,8 +50,6 @@ jobs:
         run: .venv/bin/python -I spikes/probe_remeasure.py "$RUNNER_TEMP/remeasure"
       - name: Containment probe (spike f)
         run: .venv/bin/python -I spikes/probe_containment.py "$RUNNER_TEMP/containment"
-      - name: Full-text term probe
-        run: .venv/bin/python -I spikes/probe_fulltext.py "$RUNNER_TEMP/fulltext"
       - name: Search index probe (spike g)
         run: .venv/bin/python -I spikes/probe_search.py "$RUNNER_TEMP/search"
 

@@ -7,7 +7,9 @@
   over HTTPS. The API key is passed in; this module never reads it.
 
 Indexing and search must use the same provider: the publication records its
-``provider_id`` and the search statement matches it.
+``provider_id`` and the search statement matches it. ``ProviderSpec`` is what
+both are built from: the pipeline in the agent's process, ``search_tools`` in
+its own process from the env the spec writes.
 
 Fixture file (JSON)::
 
@@ -30,15 +32,23 @@ import hashlib
 import json
 import math
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+
+from preflight.paths import REPO
 
 MODEL = "text-embedding-3-small"
 DIMENSIONS = 1536
 OPENAI_URL = "https://api.openai.com/v1/embeddings"
 SOURCES = ("synthetic", "recorded")
 _SYNTHETIC_TAG = b"preflight-synthetic-embedding-v1"
+FIXTURE_FILE = REPO / "fixtures" / "embeddings.json"
+MODES = ("fixture", "live")
+MODE_ENV = "PREFLIGHT_EMBEDDINGS"
+FIXTURE_ENV = "PREFLIGHT_EMBEDDINGS_FIXTURE"
+KEY_ENV = "OPENAI_API_KEY"
 
 
 class EmbeddingError(RuntimeError):
@@ -156,3 +166,45 @@ class LiveProvider:
         if len(rows) != len(texts) or sorted(by_index) != list(range(len(texts))):
             raise EmbeddingError(f"expected {len(texts)} embeddings, one per input")
         return [_checked(by_index[i], f"OpenAI embedding {i}") for i in range(len(texts))]
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    """Which provider to build: ``fixture`` (from one file, never connects) or ``live``.
+
+    A replay always uses ``fixture``; ``live`` is chosen only by a live run. The
+    API key is never part of the spec: ``build`` takes it, and only the live
+    mode accepts one.
+    """
+
+    mode: str = "fixture"
+    fixture: Path = FIXTURE_FILE
+
+    def __post_init__(self):
+        if self.mode not in MODES:
+            raise EmbeddingError(f"embedding mode must be one of {MODES}, got {self.mode!r}")
+
+    def build(self, api_key: str | None = None):
+        if self.mode == "fixture":
+            if api_key is not None:
+                raise EmbeddingError("the fixture provider takes no API key")
+            return FixtureProvider(self.fixture)
+        return LiveProvider(api_key)
+
+    def env(self) -> dict[str, str]:
+        """The env ``from_env`` reads back (no key). The fixture path is made absolute,
+        since the server's working directory need not be this process's."""
+        if self.mode == "fixture":
+            return {MODE_ENV: "fixture", FIXTURE_ENV: str(self.fixture.resolve())}
+        return {MODE_ENV: "live"}
+
+    @classmethod
+    def from_env(cls, env: dict[str, str]) -> ProviderSpec:
+        mode = env.get(MODE_ENV)
+        if mode == "fixture":
+            if not env.get(FIXTURE_ENV):
+                raise EmbeddingError(f"{FIXTURE_ENV} is required in fixture mode")
+            return cls("fixture", Path(env[FIXTURE_ENV]))
+        if mode == "live":
+            return cls("live")
+        raise EmbeddingError(f"{MODE_ENV} must be one of {MODES}")

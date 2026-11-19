@@ -7,8 +7,11 @@ Both start from an empty work directory (a new temporary one by default):
 their own Relate store and servers, the pipeline, toolgraph, the fixture
 server and the gate (``demo/runtime.py``). ``--replay`` replaces only the
 model, with the file's AIMessages; ``--check`` then verifies the run
-(``demo/replay.py``) and exits 1 on any mismatch. ``--live`` uses Claude
-through ``ChatAnthropic`` and needs ``ANTHROPIC_API_KEY`` in the repository's ``.env``.
+(``demo/replay.py``) and exits 1 on any mismatch; its embeddings come from
+the committed fixture (``fixtures/embeddings.json``) and nothing connects
+outside loopback. ``--live`` uses Claude through ``ChatAnthropic`` and OpenAI
+embeddings for the search index and ``search_tools``, and needs
+``ANTHROPIC_API_KEY`` and ``OPENAI_API_KEY`` in the repository's ``.env``.
 """
 
 from __future__ import annotations
@@ -38,7 +41,8 @@ from demo.replay import (
     token_leaks,
 )
 from demo.runtime import open_runtime
-from preflight.apikey import read_key
+from preflight.apikey import ANTHROPIC, OPENAI, read_key
+from preflight.embeddings import ProviderSpec
 
 LIVE_MODEL = "claude-opus-5-5"
 RECURSION_LIMIT = 40
@@ -70,8 +74,10 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
     live: dict[str, list] = {}
     logs: dict[str, list] = {}
     instance_id = ""
-    async with open_runtime(workdir) as rt:
+    async with open_runtime(workdir, ProviderSpec("fixture")) as rt:
         print(f"pipeline: {json.dumps(rt.pipeline_summary, sort_keys=True)}")
+        pub = rt.publication
+        print(f"search index: {len(pub.keys)} tools, provider {pub.provider_id}")
         instance_id = rt.instance_id
         guarded = Guarded(rt.gate, rt.fixture_session, on_token=tokens.append)
         async with AsyncSqliteSaver.from_conn_string(str(db)) as saver:
@@ -79,9 +85,10 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
                 model = ScriptedModel(thread=thread, instance_id=instance_id)
                 app = build_graph(model, rt.read_tools, guarded, saver)
                 try:
-                    state = await app.ainvoke(
-                        {"messages": [thread.human], "gate_log": []}, _config(thread.id)
-                    )
+                    for human in thread.humans:
+                        state = await app.ainvoke(
+                            {"messages": [human], "gate_log": []}, _config(thread.id)
+                        )
                 except ReplayMismatch as exc:
                     print(f"[FAIL] {thread.id}: {exc}")
                     return 1
@@ -135,13 +142,14 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
 
 
 async def run_live(task: str, workdir: Path) -> int:
-    api_key = read_key()
-    if api_key is None:
-        print("--live needs ANTHROPIC_API_KEY in the repository's .env", file=sys.stderr)
+    api_key, openai_key = read_key(name=ANTHROPIC), read_key(name=OPENAI)
+    missing = [n for n, v in ((ANTHROPIC, api_key), (OPENAI, openai_key)) if v is None]
+    if missing:
+        print(f"--live needs {' and '.join(missing)} in the repository's .env", file=sys.stderr)
         return 2
     from langchain_anthropic import ChatAnthropic
 
-    async with open_runtime(workdir) as rt:
+    async with open_runtime(workdir, ProviderSpec("live"), api_key=openai_key) as rt:
         # Same construction as spikes/probe_live.py: tool_choice stays "auto"
         # (forced choice is a 400 on this model) and refusals fall back server-side.
         model = ChatAnthropic(

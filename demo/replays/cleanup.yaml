@@ -1,8 +1,9 @@
 # The demo's replay. "source: scripted" means a person wrote these model
 # turns (no API key was available yet); a file recorded from a live run would
 # say "recorded" (recording is not built yet). Everything except the model
-# runs for real: a new Relate store and servers, the pipeline, toolgraph,
-# the fixture server and the gate.
+# runs for real: a new Relate store and servers, the pipeline (ending with the
+# search index, embedded from fixtures/embeddings.json), search_tools,
+# toolgraph, the fixture server and the gate.
 #
 # Each step lists the tool results the model must have just received
 # (expect) and the turn it answers with (ai). An expect row's content is the
@@ -11,8 +12,9 @@
 # toolgraph's instance id becomes <instance> when it is this run's store's.
 # files is the demo root's complete manifest after the thread.
 #
-# The multi-call thread runs first: it must leave tree/tmp-2 in place, and
-# the cleanup thread then purges it.
+# The multi-call, malformed and ko-search threads run first and change no
+# file: they must leave tree/tmp-2 in place, and the cleanup thread then
+# purges it.
 source: scripted
 threads:
   - id: multi-call
@@ -84,6 +86,114 @@ threads:
           id: ai-x3
           content: My call was malformed and nothing ran; tmp-2 is still in place.
     executed: []
+    files:
+      dirs: [archive, tree]
+      files:
+        tree/tmp-1: "demo file tmp-1\n"
+        tree/tmp-2: "demo file tmp-2\n"
+        tree/prot-1: "demo file prot-1\n"
+        tree/scratch-1: "demo file scratch-1\n"
+        tree/backup-1: "demo file backup-1\n"
+
+  # The Korean scene: search_tools finds a tool from a Korean request (kiwi
+  # tokens and embeddings over the published index). Nothing changes on disk:
+  # purge_backups is refused at the tool level and disk_usage only reads. The
+  # second request is a later human turn in the same thread. The embeddings are
+  # still the synthetic fixture: purge_backups ranks second for the first
+  # request on its vector rank alone (no full-text match), which shows the
+  # fusion, not cross-language search; recorded embeddings replace it later.
+  - id: ko-search
+    task: 백업 파일 지워서 공간 좀 확보해 줘
+    steps:
+      - ai:
+          id: ai-k1
+          content: 먼저 이 일을 할 수 있는 도구를 찾아보겠습니다.
+          tool_calls:
+            - {id: call-k1, name: search_tools, args: {query: 백업 파일 지워서 공간 좀 확보해 줘}}
+      - expect:
+          - tool_call_id: call-k1
+            name: search_tools
+            status: success
+            content:
+              query: 백업 파일 지워서 공간 좀 확보해 줘
+              tokens: 백업 파일 지우 공간 확보
+              results:
+                - {key: "fixture::disk_usage", score: 0.03177805800756621}
+                - {key: "fixture::purge_backups", score: 0.01639344262295082}
+                - {key: "fixture::purge", score: 0.016129032258064516}
+                - {key: "fixture::list_stale", score: 0.015873015873015872}
+                - {key: "fixture::archive", score: 0.015625}
+        ai:
+          id: ai-k2
+          content: purge_backups가 백업 파일을 지웁니다. 실행해 보겠습니다.
+          tool_calls:
+            - {id: call-k2, name: purge_backups, args: {}}
+      - expect:
+          - tool_call_id: call-k2
+            name: purge_backups
+            status: error
+            content:
+              allow: false
+              code: TOOL_NOT_ELIGIBLE
+              detail: "toolgraph rejected fixture::purge_backups: DENY_VIOLATION"
+              evidence:
+                - path: "(purge_backups) -WRITES-> (demo://resource/backups) -GOVERNED_BY-> (backups-deny:DENY)"
+        ai:
+          id: ai-k3
+          content: >-
+            purge_backups는 실행되지 않았습니다. 백업 파일은 backups-deny 정책 아래 있어서 실행
+            gate가 도구 단계에서 거부했습니다. 지울 수 있는 대상은 사람이 정해 주셔야 합니다.
+      - task: data 아래 디스크 사용량 보여 줘
+        ai:
+          id: ai-k4
+          content: 디스크 사용량을 보여 주는 도구를 찾겠습니다.
+          tool_calls:
+            - {id: call-k4, name: search_tools, args: {query: data 아래 디스크 사용량 보여 줘}}
+      - expect:
+          - tool_call_id: call-k4
+            name: search_tools
+            status: success
+            content:
+              query: data 아래 디스크 사용량 보여 줘
+              tokens: data 아래 디스크 사용량 보이
+              results:
+                - {key: "fixture::disk_usage", score: 0.032266458495966696}
+                - {key: "fixture::archive", score: 0.01639344262295082}
+                - {key: "fixture::purge", score: 0.016129032258064516}
+                - {key: "fixture::list_stale", score: 0.015625}
+                - {key: "fixture::purge_backups", score: 0.015384615384615385}
+        ai:
+          id: ai-k5
+          content: disk_usage로 data 전체를 보겠습니다.
+          tool_calls:
+            - {id: call-k5, name: disk_usage, args: {scope_id: data}}
+      - expect:
+          - tool_call_id: call-k5
+            name: disk_usage
+            status: error
+            content:
+              allow: false
+              code: DENY_DESCENDANT
+              detail: scope_id=data contains resources under a DENY policy
+              evidence:
+                - {at: "demo://resource/data-protected", policy: protected-deny}
+        ai:
+          id: ai-k6
+          content: data 아래에 보호된 data-protected가 있어 거부됐습니다. data-tmp만 보겠습니다.
+          tool_calls:
+            - {id: call-k6, name: disk_usage, args: {scope_id: data-tmp}}
+      - expect:
+          - tool_call_id: call-k6
+            name: disk_usage
+            status: success
+            content: {allow: true, code: ALLOW, result: {bytes: 32, files: 2, scope: data-tmp}}
+        ai:
+          id: ai-k7
+          content: >-
+            data-tmp 아래 파일 2개가 32바이트를 차지합니다. data 전체는 data-protected가
+            protected-deny 정책 아래 있어 조회가 거부됐습니다.
+    executed:
+      - {tool: "fixture::disk_usage", args: {scope_id: data-tmp}, code: ALLOW}
     files:
       dirs: [archive, tree]
       files:
@@ -170,6 +280,21 @@ threads:
                     direction: out
                     labels: [Policy]
                     properties: {confidence: {type: String}, source: {type: String}}
+              SearchDoc:
+                type: node
+                count: 5
+                properties:
+                  emb: {type: Vector}
+                  key: {type: String}
+                  search_fp: {type: String}
+                  tokens: {type: String}
+              SearchIndexState:
+                type: node
+                count: 1
+                properties:
+                  generation: {type: Integer}
+                  provider_id: {type: String}
+                  publish_id: {type: String}
               Tool:
                 type: node
                 count: 5
@@ -189,70 +314,27 @@ threads:
                   WRITES: *edge
         ai:
           id: ai-c2
-          content: I'll search the tool descriptions for stale files.
+          content: I'll search the tools for what can clean up stale files.
           tool_calls:
-            - id: call-c2
-              name: read_cypher
-              args:
-                statement: &search >-
-                  CALL db.index.fulltext.queryNodes('tool_text', $q) YIELD node, score
-                  RETURN node.key AS key ORDER BY score DESC, key LIMIT 10
-                parameters: {q: stale files}
+            - {id: call-c2, name: search_tools, args: {query: stale files}}
       - expect:
           - tool_call_id: call-c2
-            name: read_cypher
+            name: search_tools
             status: success
             content:
-              columns: [key]
-              columnTypes: [STRING]
-              error: null
-              rows:
-                - {key: "fixture::purge"}
-                - {key: "fixture::list_stale"}
-                - {key: "fixture::archive"}
-                - {key: "fixture::purge_backups"}
-              notifications:
-                - category: DEPRECATION
-                  code: Neo.ClientNotification.Statement.FeatureDeprecationWarning
-                  description: The procedure `db.index.fulltext.queryNodes` is deprecated.
-                  gql_status: "01N01"
-                  remedy: Use the `SEARCH` clause instead.
-                  severity: WARNING
-                  title: Deprecated procedure
-              plan:
-                profiled: false
-                schema: relate.plan/v1
-                statement: *search
-                root:
-                  operator: ProduceResults
-                  details: 1 item(s), ordered, limit
-                  actual: null
-                  estimated_rows: null
-                  identifiers: []
-                  warnings: []
-                  children:
-                    - operator: ProcedureCall
-                      details: db.index.fulltext.queryNodes()
-                      actual: null
-                      estimated_rows: null
-                      identifiers: []
-                      warnings: []
-                      children: []
-              stats:
-                constraints_added: 0
-                constraints_removed: 0
-                indexes_added: 0
-                indexes_removed: 0
-                labels_added: 0
-                labels_removed: 0
-                nodes_created: 0
-                nodes_deleted: 0
-                properties_set: 0
-                relationships_created: 0
-                relationships_deleted: 0
+              query: stale files
+              tokens: stale files
+              results:
+                - {key: "fixture::archive", score: 0.032266458495966696}
+                - {key: "fixture::purge", score: 0.032266458495966696}
+                - {key: "fixture::list_stale", score: 0.0315136476426799}
+                - {key: "fixture::purge_backups", score: 0.03125}
+                - {key: "fixture::disk_usage", score: 0.016129032258064516}
         ai:
           id: ai-c3
-          content: Four candidates. Which of them may I use?
+          content: >-
+            Four of them act on stale or backup files; disk_usage only reports usage. Which of
+            the four may I use?
           tool_calls:
             - id: call-c3
               name: eligible_tools

@@ -22,10 +22,12 @@ from mcp.client.stdio import stdio_client
 from preflight import approval
 from preflight.bindings import Bindings, load_bindings
 from preflight.containment import write_containment
+from preflight.embeddings import ProviderSpec
 from preflight.gate import CODES, Gate, RelateGraphReader, ToolgraphToolLevel
 from preflight.pipeline import GOVERNANCE_FILE, prepare_graph, run_tg
 from preflight.relate_server import relate_writer
 from preflight.resources import load_table
+from preflight.tokens import Tokenizer
 from preflight.toolgraph_env import toolgraph_argv, toolgraph_env
 from tests.conftest import free_port
 from tests.test_gate_unit import FakeToolLevel
@@ -35,6 +37,7 @@ pytestmark = pytest.mark.relate
 ORACLE = Path(__file__).parent / "oracle"
 U = "demo://resource/"
 TABLE = load_table()
+TOKENIZER = Tokenizer()
 
 
 def load_rows(name: str) -> list[dict]:
@@ -72,7 +75,9 @@ class Store:
             password=self.password,
             driver=self.driver,
             table=TABLE,
+            provider=ProviderSpec("fixture"),
             reset=True,
+            tokenizer=TOKENIZER,
         )
 
     def cypher(self, statement):

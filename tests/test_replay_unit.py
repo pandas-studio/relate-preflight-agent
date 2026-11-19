@@ -168,7 +168,7 @@ def test_unknown_tool_is_refused_without_asking_anyone():
 def test_repo_replay_loads():
     replay = load_replay(REPLAY)
     assert replay.source == "scripted"
-    assert [t.id for t in replay.threads] == ["multi-call", "malformed", "cleanup"]
+    assert [t.id for t in replay.threads] == ["multi-call", "malformed", "ko-search", "cleanup"]
     malformed = replay.threads[1].steps[0].ai
     assert [c["id"] for c in malformed.invalid_tool_calls] == ["call-x2"]
 
@@ -208,6 +208,20 @@ DONE = {"id": "ai-2", "content": "ok"}
         (_thread([{"ai": CALL}, {"expect": [{"tool_call_id": "c1"}], "ai": DONE}]), "exactly"),
         (_thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}], files=None), "files"),
         (_thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}], files={"files": {}}), "files"),
+        # a later human turn: only after a final answer, and never without one
+        (_thread([{"ai": DONE}, {"ai": DONE}]), "starts a task"),
+        (_thread([{"ai": CALL}, {"task": "more", "ai": DONE}]), "must answer"),
+        (_thread([{"ai": CALL}, {"expect": [ROW], "task": "more", "ai": DONE}]), "only"),
+        (_thread([{"task": "first", "ai": DONE}]), "only"),
+        (_thread([{"ai": DONE}, {"task": "", "ai": DONE}]), "only"),
+        (_thread([{"ai": DONE}, {"task": 1, "ai": DONE}]), "starts a task"),
+        (
+            {
+                "source": "scripted",
+                "threads": [_thread([{"ai": DONE}])["threads"][0] | {"executed": None}],
+            },
+            "executed must be a list",
+        ),
     ],
 )
 def test_malformed_replays_are_refused(tmp_path, data, message):
@@ -272,6 +286,43 @@ def test_scripted_model_stops_on_a_missing_or_extra_result(tmp_path):
 def test_scripted_model_checks_the_task(tmp_path):
     with pytest.raises(ReplayMismatch, match="task"):
         _model(tmp_path).invoke([HumanMessage("something else")])
+
+
+TWO_TURNS = _thread([{"ai": DONE}, {"task": "and then", "ai": DONE | {"id": "ai-3"}}])
+
+
+def test_a_later_turn_is_its_own_human_message(tmp_path):
+    thread = load_replay(_write(tmp_path, TWO_TURNS)).threads[0]
+    assert [(h.id, h.content) for h in thread.humans] == [
+        ("human-t", "do it"),
+        ("human-t-2", "and then"),
+    ]
+    assert [(r["type"], r.get("id")) for r in expected_rows(thread)] == [
+        ("human", "human-t"),
+        ("ai", "ai-2"),
+        ("human", "human-t-2"),
+        ("ai", "ai-3"),
+    ]
+    with pytest.raises(ValueError, match="starts no human turn"):
+        load_replay(
+            _write(tmp_path, _thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}]))
+        ).threads[0].human_at(1)
+
+
+def test_scripted_model_checks_a_later_task(tmp_path):
+    thread = load_replay(_write(tmp_path, TWO_TURNS)).threads[0]
+    model = ScriptedModel(thread=thread, instance_id=UUID)
+    first = model.invoke([HumanMessage("do it")])
+    with pytest.raises(ReplayMismatch, match="step 1: input does not end with the task"):
+        model.invoke([HumanMessage("do it"), first, HumanMessage("something else")])
+    model = ScriptedModel(thread=thread, instance_id=UUID)
+    first = model.invoke([HumanMessage("do it")])
+    with pytest.raises(ReplayMismatch, match="step 1: input does not end with the task"):
+        model.invoke([HumanMessage("do it"), first])  # the answer, but no new message
+    model = ScriptedModel(thread=thread, instance_id=UUID)
+    first = model.invoke([HumanMessage("do it")])
+    second = model.invoke([HumanMessage("do it"), first, HumanMessage("and then")])
+    assert second.id == "ai-3"
 
 
 def test_comparison_is_json_typed():
@@ -360,7 +411,7 @@ def test_manifest_fails_on_a_directory_it_cannot_read(tmp_path):
 
 def test_expected_gate_log_follows_routing():
     replay = load_replay(REPLAY)
-    multi, malformed, cleanup = (expected_gate_log(t) for t in replay.threads)
+    multi, malformed, ko, cleanup = (expected_gate_log(t) for t in replay.threads)
     assert [(r["tool_call_id"], r["code"], r["args"]) for r in malformed] == [
         ("call-x1", "MULTI_CALL", {"item_id": "tmp-2"}),
         ("call-x2", "MULTI_CALL", '{"scope_id": '),
@@ -375,6 +426,12 @@ def test_expected_gate_log_follows_routing():
         ("call-c5", "fixture::list_stale", "ALLOW", True),
         ("call-c6", "fixture::archive", "ALLOW", True),
         ("call-c7", "fixture::purge", "ALLOW", True),
+    ]
+    # search_tools is a read tool: its calls never reach the guarded node
+    assert [(r["tool_call_id"], r["tool"], r["code"], r["executed"]) for r in ko] == [
+        ("call-k2", "fixture::purge_backups", "TOOL_NOT_ELIGIBLE", False),
+        ("call-k5", "fixture::disk_usage", "DENY_DESCENDANT", False),
+        ("call-k6", "fixture::disk_usage", "ALLOW", True),
     ]
     assert cleanup[0]["evidence"] == [
         {"at": "demo://resource/data-protected", "policy": "protected-deny"}

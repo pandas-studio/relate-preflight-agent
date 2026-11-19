@@ -1,6 +1,6 @@
 """The LangGraph agent: a model node, a router, read tools, and one guarded node for fixture tools.
 
-    agent -> route -> tools    (ToolNode: the five read tools only) -> agent
+    agent -> route -> tools    (ToolNode: the six read tools only) -> agent
                    -> guarded  (gate + execution, for every other call)  -> agent
                    -> END      (a turn with no tool call)
 
@@ -38,17 +38,24 @@ from fixtures.server import SERVER_NAME, TOOLS
 from preflight import approval
 from preflight.gate import Verdict, refuse, split_turn
 
-READ_TOOLS = ("read_cypher", "get_schema", "eligible_tools", "selection_explain", "check_access")
+READ_TOOLS = (
+    "read_cypher",
+    "get_schema",
+    "search_tools",
+    "eligible_tools",
+    "selection_explain",
+    "check_access",
+)
 FIXTURE_TOOLS = tuple(TOOLS)
 
 SYSTEM_PROMPT = """You clean up stale files for the platform team. You act as the agent \
 cleanup-agent.
 
 Tools:
-- get_schema and read_cypher read the policy graph in Relate (read-only). Tool descriptions are \
-in a full-text index named tool_text: CALL db.index.fulltext.queryNodes('tool_text', $q) \
-YIELD node, score RETURN node.key AS key ORDER BY score DESC, key LIMIT 10. Every read needs \
-a LIMIT.
+- search_tools finds tools by what they do: give it the task in the user's words (Korean or \
+English) and it returns candidate tool keys, best first. A candidate is not a permission.
+- get_schema and read_cypher read the policy graph in Relate (read-only). Every read needs a \
+LIMIT.
 - eligible_tools, selection_explain and check_access ask toolgraph whether cleanup-agent may \
 use a tool (profile strict).
 - list_stale, disk_usage, archive, purge and purge_backups act on files. They take resource \

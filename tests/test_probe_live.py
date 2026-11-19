@@ -38,3 +38,20 @@ def test_malformed_key_exits_without_echoing_it(tmp_path, line):
     with pytest.raises(SystemExit) as exc:
         probe_live.read_key(env)
     assert "SECRET" not in str(exc.value)
+
+
+def test_each_key_is_read_by_its_own_name(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz\n"
+        "OPENAI_API_KEY=sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123\n"
+    )
+    assert probe_live.read_key(env) == "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+    assert (
+        probe_live.read_key(env, name="OPENAI_API_KEY") == "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123"
+    )
+    assert probe_live.read_key(env, name="LANGFUSE_SECRET_KEY") is None
+    env.write_text('OPENAI_API_KEY="sk-SECRETSECRETSECRET01 x"\n')
+    with pytest.raises(SystemExit) as exc:
+        probe_live.read_key(env, name="OPENAI_API_KEY")
+    assert "OPENAI_API_KEY" in str(exc.value) and "SECRET" not in str(exc.value)

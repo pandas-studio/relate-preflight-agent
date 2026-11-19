@@ -1,58 +1,47 @@
-"""Graph setup before the agent runs: toolgraph steps, containment, then the full-text index.
+"""Graph setup before the agent runs: toolgraph steps, containment, then the search index.
 
     reset (optional) -> init-schema -> crawl -> ingest-manifest -> write_containment
-        -> ensure_fulltext_index
+        -> index_tools (preflight/search_index.py)
 
 Each toolgraph step runs through ``scripts/tg``'s environment
 (``preflight/toolgraph_env.py``); a non-zero exit stops the pipeline. The
 fixture server is crawled in catalog mode: servers.yaml passes it no env.
+
+The search index is published last, once per empty graph, from the provider
+the caller chose (``ProviderSpec``: the committed fixture for replays and
+tests, OpenAI only for a live run). Its publication is returned; waiting for
+the reader to show it is the caller's job, since only the caller has a reader
+session (``demo/runtime.py``).
 """
 
 from __future__ import annotations
 
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 from preflight.containment import write_containment
+from preflight.embeddings import ProviderSpec
 from preflight.paths import REPO
 from preflight.resources import ResourceTable
+from preflight.search_index import Publication, index_tools
+from preflight.tokens import Tokenizer
 from preflight.toolgraph_env import toolgraph_argv, toolgraph_env
 
 GOVERNANCE_FILE = REPO / "fixtures" / "governance.yaml"
-
-
-# Relate 1.1.0 accepts IF NOT EXISTS here (a second plain CREATE fails with
-# IndexAlreadyExists). IF NOT EXISTS also accepts an index of the same name with
-# another definition, so the definition is read back and compared.
-FULLTEXT_INDEX = "tool_text"
-_CREATE_FULLTEXT = (
-    f"CREATE FULLTEXT INDEX {FULLTEXT_INDEX} IF NOT EXISTS FOR (t:Tool) ON EACH [t.description]"
-)
-_SHOW_FULLTEXT = (
-    "SHOW INDEXES YIELD name, type, labelsOrTypes, properties "
-    "WHERE name = $name RETURN type, labelsOrTypes, properties"
-)
-_FULLTEXT_DEFINITION = {
-    "type": "FULLTEXT",
-    "labelsOrTypes": ["Tool"],
-    "properties": ["description"],
-}
 
 
 class PipelineError(RuntimeError):
     pass
 
 
-def ensure_fulltext_index(session) -> dict:
-    """Create the Tool description full-text index if absent, and check its definition."""
-    session.run(_CREATE_FULLTEXT).consume()
-    rows = [dict(r) for r in session.run(_SHOW_FULLTEXT, name=FULLTEXT_INDEX)]
-    if rows != [_FULLTEXT_DEFINITION]:
-        raise PipelineError(f"index {FULLTEXT_INDEX} is not the expected definition: {rows}")
-    return rows[0]
+@dataclass(frozen=True)
+class Prepared:
+    containment: dict  # write_containment's summary
+    publication: Publication
 
 
 def fixture_server_command(python: str = sys.executable) -> list[str]:
@@ -85,14 +74,19 @@ def prepare_graph(
     password: str,
     driver,
     table: ResourceTable,
+    provider: ProviderSpec,
     governance: Path = GOVERNANCE_FILE,
     reset: bool = False,
-) -> dict:
+    api_key: str | None = None,
+    tokenizer: Tokenizer | None = None,
+) -> Prepared:
     """Run the pipeline against the writer on ``bolt_port``.
 
-    Returns write_containment's summary. The full-text index is the last step,
-    so a failure anywhere stops the run before an agent could search.
+    The search index is the last step, so a failure anywhere stops the run
+    before an agent could search. ``api_key`` is for the live provider only.
     """
+    embeddings = provider.build(api_key)
+    tokenizer = Tokenizer() if tokenizer is None else tokenizer
     env = toolgraph_env(bolt_port=bolt_port, password=password)
     servers = write_servers_yaml(workdir / "servers.yaml")
     if reset:
@@ -102,5 +96,4 @@ def prepare_graph(
     run_tg(["ingest-manifest", "--governance", str(governance)], env, workdir)
     with driver.session() as session:
         summary = write_containment(session, table)
-        ensure_fulltext_index(session)
-    return summary
+    return Prepared(summary, index_tools(driver, tokenizer, embeddings))

@@ -1,4 +1,4 @@
-"""kiwi tokens, the model manifest, and the embedding providers (no Relate needed)."""
+"""kiwi tokens, the model manifest, the embedding providers, and search's own checks (no Relate)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,14 @@ import math
 import socket
 import struct
 import time
+from pathlib import Path
 
 import httpx
 import pytest
 import yaml
+from mcp.shared.exceptions import McpError
+from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import ErrorData
 
 from fixtures.server import TOOLS
 from preflight import embeddings, tokens
@@ -22,18 +26,27 @@ from preflight.embeddings import (
     EmbeddingError,
     FixtureProvider,
     LiveProvider,
+    ProviderSpec,
     synthetic_vector,
     text_sha256,
 )
-from preflight.paths import REPO
+from preflight.paths import OS_ENV_KEYS, REPO
 from preflight.search_index import (
     _EXPECTED_INDEXES,
     Publication,
     SearchIndexError,
+    SearchRequestError,
     build_docs,
     ensure_indexes,
+    search,
     search_fp,
     wait_visible,
+)
+from preflight.search_server import (
+    READER_PASSWORD_ENV,
+    READER_URL_ENV,
+    build_server,
+    search_connection,
 )
 
 FIXTURE = REPO / "fixtures" / "embeddings.json"
@@ -133,13 +146,27 @@ def test_synthetic_vectors_are_deterministic_unit_vectors():
     assert synthetic_vector("stale file") != a
 
 
-def test_repo_fixture_covers_every_tool_and_structure_query():
+def _replay_queries() -> list[str]:
+    data = yaml.safe_load((REPO / "demo" / "replays" / "cleanup.yaml").read_text("utf-8"))
+    return [
+        call["args"]["query"]
+        for thread in data["threads"]
+        for step in thread["steps"]
+        for call in step["ai"].get("tool_calls", [])
+        if call["name"] == "search_tools"
+    ]
+
+
+def test_repo_fixture_covers_every_tool_and_query():
     p = FixtureProvider(FIXTURE)
     assert p.source == "synthetic"
     assert p.provider_id == "fixture:" + hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
-    needed = [t.description for t in TOOLS.values()] + [
-        r["query"] for r in SEARCH_CASES["structure"]
-    ]
+    assert len(_replay_queries()) == 3  # the replay's search_tools calls
+    needed = (
+        [t.description for t in TOOLS.values()]
+        + [r["query"] for r in SEARCH_CASES["structure"]]
+        + _replay_queries()
+    )
     missing = [t for t in needed if text_sha256(t) not in p._vectors]
     assert missing == []
     assert p.embed(["stale files"]) == [synthetic_vector("stale files")]
@@ -395,3 +422,167 @@ def test_index_definitions_must_be_node_indexes():
     ensure_indexes(Session("NODE"))
     with pytest.raises(SearchIndexError, match="is not the expected definition"):
         ensure_indexes(Session("RELATIONSHIP"))
+
+
+# ---------------------------------------------------------------- provider spec, server env
+
+
+def test_provider_spec_round_trips_through_the_server_env(tmp_path):
+    fixture = ProviderSpec("fixture", tmp_path / "e.json")
+    assert ProviderSpec.from_env(fixture.env()) == fixture
+    assert ProviderSpec.from_env(ProviderSpec("live").env()) == ProviderSpec("live")
+    relative = ProviderSpec("fixture", Path("fixtures/embeddings.json"))
+    assert Path(relative.env()["PREFLIGHT_EMBEDDINGS_FIXTURE"]).is_absolute()
+    assert ProviderSpec().fixture == FIXTURE and ProviderSpec().mode == "fixture"
+    with pytest.raises(EmbeddingError, match="must be one of"):
+        ProviderSpec("openai")
+    for env in ({}, {"PREFLIGHT_EMBEDDINGS": "other"}, {"PREFLIGHT_EMBEDDINGS": "fixture"}):
+        with pytest.raises(EmbeddingError):
+            ProviderSpec.from_env(env)
+
+
+def test_provider_spec_takes_a_key_in_live_mode_only():
+    assert ProviderSpec().build().provider_id == FixtureProvider(FIXTURE).provider_id
+    with pytest.raises(EmbeddingError, match="takes no API key"):
+        ProviderSpec().build("sk-" + "x" * 30)
+    with pytest.raises(EmbeddingError, match="API key is required"):
+        ProviderSpec("live").build(None)
+    assert ProviderSpec("live").build("sk-" + "x" * 30).provider_id == LiveProvider.provider_id
+
+
+def test_search_server_env_is_an_allowlist(monkeypatch):
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LANGFUSE_SECRET_KEY", "NEO4J_PASSWORD"):
+        monkeypatch.setenv(name, "from-the-shell-" + "x" * 20)
+    base = {READER_URL_ENV: "http://127.0.0.1:1/mcp", READER_PASSWORD_ENV: "pw"}
+    fixture = search_connection(ProviderSpec(), reader_url="http://127.0.0.1:1/mcp", password="pw")
+    extra = set(fixture["env"]) - set(OS_ENV_KEYS)
+    assert {k: fixture["env"][k] for k in extra} == base | ProviderSpec().env()
+    assert fixture["args"] == ["-I", "-m", "preflight.search_server"]
+    live = search_connection(
+        ProviderSpec("live"), reader_url="http://127.0.0.1:1/mcp", password="pw", api_key="k" * 24
+    )
+    extra = set(live["env"]) - set(OS_ENV_KEYS)
+    want = base | ProviderSpec("live").env() | {"OPENAI_API_KEY": "k" * 24}
+    assert {k: live["env"][k] for k in extra} == want
+    for spec, key in ((ProviderSpec(), "k" * 24), (ProviderSpec("live"), None)):
+        with pytest.raises(EmbeddingError, match="live mode and only then"):
+            search_connection(spec, reader_url="u", password="pw", api_key=key)
+
+
+# ---------------------------------------------------------------- search, with a stub reader
+
+
+class _Error:
+    def __init__(self, text):
+        self.content, self.isError = [_Text(text)], True
+
+
+class SearchReader:
+    """Answers the search statement with ``rows`` and the state read with ``states``.
+
+    ``fail``: ``"search"`` or ``"state"`` answers that read with an error result;
+    ``raise`` makes every call raise, as ClientSession.call_tool does on an MCP error.
+    """
+
+    def __init__(self, rows, states=(), fail=None):
+        self.rows, self.states, self.fail, self.statements = rows, list(states), fail, []
+
+    async def call_tool(self, name, args):
+        self.statements.append(args["statement"])
+        if self.fail == "raise":
+            raise McpError(ErrorData(code=-32603, message="reader went away"))
+        kind = "search" if "SEARCH d IN" in args["statement"] else "state"
+        if self.fail == kind:
+            return _Error("boom")
+        if "SEARCH d IN" in args["statement"]:
+            return _Result({"rows": self.rows, "error": None})
+        return _Result({"rows": [{"p": p} for p in self.states], "error": None})
+
+
+class OneVector:
+    provider_id = "fixture:stub"
+
+    def __init__(self):
+        self.calls = []
+
+    def embed(self, texts):
+        self.calls.append(texts)
+        return [[0.0] * DIMENSIONS for _ in texts]
+
+
+@pytest.mark.parametrize(
+    ("query", "k"),
+    [("", 5), ("   ", 5), (None, 5), (3, 5), ("q", 0), ("q", 21), ("q", True), ("q", 2.0)],
+)
+def test_search_refuses_a_bad_request_before_reading(tok, query, k):
+    reader, provider = SearchReader([]), OneVector()
+    with pytest.raises(SearchRequestError):
+        asyncio.run(search(reader, tok, provider, query, k))
+    assert reader.statements == [] and provider.calls == []
+
+
+def test_search_returns_rows_as_candidates(tok):
+    rows = [{"key": "a::x", "s": 0.5}, {"key": "b::y", "s": 0.25}]
+    got = asyncio.run(search(SearchReader(rows), tok, OneVector(), "Stale files", 2))
+    assert got == {
+        "query": "Stale files",
+        "tokens": "Stale files",
+        "results": [{"key": "a::x", "score": 0.5}, {"key": "b::y", "score": 0.25}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("states", "diagnosis"),
+    [
+        ([], "the graph has no published search index"),
+        (["fixture:other"], "published with provider ['fixture:other'], not fixture:stub"),
+        (["fixture:stub"], "the published index matched nothing"),
+        (["fixture:a", "fixture:stub"], "published with provider ['fixture:a', 'fixture:stub']"),
+    ],
+)
+def test_search_with_no_row_says_why(tok, states, diagnosis):
+    reader = SearchReader([], states)
+    got = asyncio.run(search(reader, tok, OneVector(), "stale", 5))
+    assert got["results"] == [] and diagnosis in got["diagnosis"]
+    assert len(reader.statements) == 2
+
+
+@pytest.mark.parametrize(
+    ("fail", "message"),
+    [
+        ("search", "search failed: error: boom"),
+        ("state", "search failed: error: boom"),  # no row, then the diagnostic read fails
+        ("raise", "search failed: McpError: reader went away"),
+    ],
+)
+def test_a_failed_search_read_raises(tok, fail, message):
+    with pytest.raises(SearchIndexError, match=message):
+        asyncio.run(search(SearchReader([], fail=fail), tok, OneVector(), "stale", 5))
+
+
+@pytest.mark.parametrize("fail", ["search", "state", "raise"])
+def test_the_server_answers_a_failed_read_with_search_failed(tok, fail):
+    """Through the registered MCP handler: always isError with {code, detail}."""
+
+    async def run():
+        server = build_server(SearchReader([], fail=fail), tok, OneVector())
+        async with create_connected_server_and_client_session(server) as client:
+            return await client.call_tool("search_tools", {"query": "stale"})
+
+    result = asyncio.run(run())
+    body = json.loads(result.content[0].text)
+    assert result.isError is True and body["code"] == "SEARCH_FAILED"
+    assert set(body) == {"code", "detail"}
+
+
+def test_the_server_answers_a_search_with_its_body(tok):
+    rows = [{"key": "a::x", "s": 0.5}]
+
+    async def run():
+        server = build_server(SearchReader(rows), tok, OneVector())
+        async with create_connected_server_and_client_session(server) as client:
+            return await client.call_tool("search_tools", {"query": "stale", "k": 1})
+
+    result = asyncio.run(run())
+    assert result.isError is False
+    assert json.loads(result.content[0].text)["results"] == [{"key": "a::x", "score": 0.5}]

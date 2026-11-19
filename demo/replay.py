@@ -4,7 +4,9 @@ A replay file (YAML) has ``source: scripted`` or ``source: recorded`` and a
 list of threads. Each thread has a task (the HumanMessage) and steps; a step
 is the ToolMessages the model must have just received (``expect``) and the
 AIMessage it answers with (``ai``). The first step expects nothing: its input
-must end with the task.
+must end with the task. A thread can go on after an answer with no tool call:
+the next step then gives the person's next message as ``task`` instead of
+``expect``, and the run sends it into the same thread (same checkpoint).
 
 An expect row is ``{tool_call_id, name, status, content}`` where ``content``
 is the whole JSON body of the ToolMessage after ``normalize`` (two explicit
@@ -140,6 +142,7 @@ def content_of(message: ToolMessage, instance_id: str) -> Any:
 class Step:
     expect: tuple[dict, ...]
     ai: AIMessage
+    task: str | None = None  # a later human turn starts here
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,21 @@ class Thread:
     @property
     def human(self) -> HumanMessage:
         return HumanMessage(self.task, id=f"human-{self.id}")
+
+    def human_at(self, index: int) -> HumanMessage:
+        """The HumanMessage step ``index`` answers: the task, or that step's own."""
+        if index == 0:
+            return self.human
+        step = self.steps[index]
+        if step.task is None:
+            raise ValueError(f"{self.id} step {index} starts no human turn")
+        n = 1 + sum(1 for s in self.steps[1 : index + 1] if s.task is not None)
+        return HumanMessage(step.task, id=f"human-{self.id}-{n}")
+
+    @property
+    def humans(self) -> list[HumanMessage]:
+        """Every human turn, in order; the run sends each after the previous answer."""
+        return [self.human_at(i) for i, s in enumerate(self.steps) if i == 0 or s.task is not None]
 
 
 @dataclass(frozen=True)
@@ -215,11 +233,18 @@ def load_replay(path: Path) -> Replay:
                     raise ReplayError(f"{t['id']} step {i}: expect rows have exactly {_ROW_KEYS}")
             if [r["tool_call_id"] for r in expect] != pending:
                 raise ReplayError(f"{t['id']} step {i}: expect must answer {pending}")
+            task = s.get("task")
+            if i > 0 and not pending and not isinstance(task, str):
+                raise ReplayError(f"{t['id']} step {i}: after a final answer, a step starts a task")
+            if task is not None and (i == 0 or pending or not isinstance(task, str) or not task):
+                raise ReplayError(f"{t['id']} step {i}: a task follows a final answer only")
             ai = _ai(s["ai"])
             pending = [c["id"] for c in ai.tool_calls + ai.invalid_tool_calls]
-            steps.append(Step(expect, ai))
+            steps.append(Step(expect, ai, task))
         if pending:
             raise ReplayError(f"{t['id']}: the last step must be an answer with no tool call")
+        if not isinstance(t.get("executed", []), list):
+            raise ReplayError(f"{t['id']}: executed must be a list")
         threads.append(
             Thread(
                 id=t["id"],
@@ -274,9 +299,12 @@ class ScriptedModel(BaseChatModel):
                 break
             tail.insert(0, m)
         before = messages[len(messages) - len(tail) - 1]
-        if not step.expect:
-            if tail or not isinstance(before, HumanMessage) or before.content != self.thread.task:
-                raise ReplayMismatch(f"{self.thread.id} step 0: input does not end with the task")
+        if self._next == 0 or step.task is not None:
+            human = self.thread.human_at(self._next)
+            if tail or not isinstance(before, HumanMessage) or before.content != human.content:
+                raise ReplayMismatch(
+                    f"{self.thread.id} step {self._next}: input does not end with the task"
+                )
             return
         got = [tool_row(m, self.instance_id) for m in tail]
         want = list(step.expect)
@@ -298,7 +326,10 @@ class ScriptedModel(BaseChatModel):
 
 def expected_rows(thread: Thread) -> list[dict]:
     rows: list[dict] = [{"type": "human", "id": thread.human.id, "content": thread.task}]
-    for step in thread.steps:
+    for i, step in enumerate(thread.steps):
+        if i > 0 and step.task is not None:
+            human = thread.human_at(i)
+            rows.append({"type": "human", "id": human.id, "content": human.content})
         rows += [{"type": "tool"} | r for r in step.expect]
         rows.append({"type": "ai"} | ai_row(step.ai))
     return rows

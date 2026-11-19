@@ -1,3 +1,6 @@
+# Milestone A measurement, kept as a record: the tool_text index and spikes/probe_fulltext.py were
+# removed when the search index replaced them (plan B, C9). The current full-text cases are
+# tests/oracle/search.yaml.
 # spikes/probe_fulltext.py, measured 2026-11-19 on macOS arm64, Relate CLI v1.1.0 writer/reader pair, toolgraph 0.4.1
      description list_stale: List the stale files under a scope, by resource ID.
      description archive: Move one of the stale files into the archive instead of deleting it.

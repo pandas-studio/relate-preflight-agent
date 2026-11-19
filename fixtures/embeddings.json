@@ -34,6 +34,10 @@
   {
    "sha256": "12a99e0566598be03a7a4ba838de9df6b00038702661efeb18640270782c9e4a",
    "text": "stale files"
+  },
+  {
+   "sha256": "0ecab07629d7ab8a679b710dbed9447132e8b29d4ce96361b539afcd32892a31",
+   "text": "data 아래 디스크 사용량 보여 줘"
   }
  ]
 }

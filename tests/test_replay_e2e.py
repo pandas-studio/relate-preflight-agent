@@ -18,31 +18,64 @@ def test_replay_passes(tmp_path):
     assert asyncio.run(run_replay(REPLAY, tmp_path / "run", check=True)) == 0
 
 
+# The cleanup thread's purge(data) refusal; disk_usage(data) in ko-search has
+# the same body, so mutations of it are anchored on the call id.
+C4 = (
+    "tool_call_id: call-c4\n"
+    "            name: purge\n"
+    "            status: error\n"
+    "            content:\n"
+    "              allow: false\n"
+    "              code: DENY_DESCENDANT\n"
+    "              detail: scope_id=data contains resources under a DENY policy\n"
+    "              evidence:\n"
+    '                - {at: "demo://resource/data-protected", policy: protected-deny}'
+)
+
+
+def _c4(old: str, new: str) -> tuple[str, str]:
+    assert C4.count(old) == 1
+    return C4, C4.replace(old, new)
+
+
 MUTATIONS = {
     # what the gate returns for purge(data)
-    "code": ("code: DENY_DESCENDANT", "code: DENY_ANCESTOR"),
+    "code": _c4("code: DENY_DESCENDANT", "code: DENY_ANCESTOR"),
     # a field the gate fills that the model reads but no code depends on
-    "detail": ("detail: scope_id=data contains", "detail: scope_id=data holds"),
+    "detail": _c4("detail: scope_id=data contains", "detail: scope_id=data holds"),
     # a refusal's allow flag
-    "allow": (
-        "allow: false\n              code: DENY_DESCENDANT",
-        "allow: true\n              code: DENY_DESCENDANT",
+    "allow": _c4("allow: false", "allow: true"),
+    # search_tools: a candidate key, the rank of the Korean query's top candidate,
+    # the kiwi tokens it reports, and a fused score
+    "rows": (
+        '- {key: "fixture::purge_backups", score: 0.03125}',
+        '- {key: "fixture::purge_backupz", score: 0.03125}',
     ),
-    # the full-text candidates
-    "rows": ('- {key: "fixture::purge_backups"}', '- {key: "fixture::purge_backupz"}'),
+    "rank": (  # two whole rows swapped: same keys and scores, another order
+        '- {key: "fixture::disk_usage", score: 0.032266458495966696}\n'
+        '                - {key: "fixture::archive", score: 0.01639344262295082}',
+        '- {key: "fixture::archive", score: 0.01639344262295082}\n'
+        '                - {key: "fixture::disk_usage", score: 0.032266458495966696}',
+    ),
+    "tokens": ("tokens: 백업 파일 지우 공간 확보", "tokens: 백업 파일 지워서 공간 확보"),
+    "score": ("score: 0.0315136476426799}", "score: 0.0315}"),
+    # the Korean thread's one executed call, and its result
+    "ko_executed": (
+        "    executed:\n"
+        '      - {tool: "fixture::disk_usage", args: {scope_id: data-tmp}, code: ALLOW}\n',
+        "    executed: []\n",
+    ),
+    "ko_result": ("result: {bytes: 32, files: 2", "result: {bytes: 32, files: 3"),
     # toolgraph's tool-level refusal
     "rejected": ("reason: DENY_VIOLATION", "reason: UNMAPPED"),
     # a schema property type, outside any label name
     "schema": ("destructive_hint: {type: Boolean}", "destructive_hint: {type: String}"),
     # JSON types: a refusal's allow as 0, a schema count as true (Codex R2)
-    "allow_int": (
-        "allow: false\n              code: DENY_DESCENDANT",
-        "allow: 0\n              code: DENY_DESCENDANT",
-    ),
+    "allow_int": _c4("allow: false", "allow: 0"),
     "count_bool": ("count: 11", "count: true"),
     # the stored gate_log's evidence comes from the same body; a wrong evidence
     # policy fails the ToolMessage and the gate_log comparison alike
-    "evidence": ("policy: protected-deny}", "policy: backups-deny}"),
+    "evidence": _c4("policy: protected-deny}", "policy: backups-deny}"),
     # a malformed call's refusal (Codex R4)
     "invalid_call": ("code: INVALID_CALL", "code: UNKNOWN_TOOL"),
     # which calls really executed

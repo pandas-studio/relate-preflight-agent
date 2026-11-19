@@ -1,14 +1,15 @@
 """The search index on a real Relate writer/reader pair: publish, the reader barrier, search cases.
 
-The module store runs the demo pipeline (crawl of the real fixture server) and
-publishes the index once, with the committed fixture provider. Reads go
-through the reader's MCP ``read_cypher`` (``--read-only=live --safe``).
+The module store runs the demo pipeline (crawl of the real fixture server),
+which ends by publishing the index once with the committed fixture provider.
+Reads go through the reader's MCP ``read_cypher`` (``--read-only=live --safe``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -16,11 +17,12 @@ from dataclasses import replace
 import neo4j
 import pytest
 import yaml
-from mcp import ClientSession
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
 from fixtures.server import TOOLS
-from preflight.embeddings import FixtureProvider
+from preflight.embeddings import FixtureProvider, ProviderSpec
 from preflight.paths import DB_USER, REPO
 from preflight.pipeline import prepare_graph
 from preflight.relate_server import relate_pair, relate_writer
@@ -32,9 +34,11 @@ from preflight.search_index import (
     _read,
     ensure_indexes,
     index_tools,
+    search,
     search_fp,
     wait_visible,
 )
+from preflight.search_server import search_connection
 from preflight.tokens import Tokenizer
 from tests.conftest import free_port
 
@@ -51,15 +55,17 @@ class Store:
         self.root, self.pair = root, pair
         self.driver = neo4j.GraphDatabase.driver(pair.bolt_uri, auth=(DB_USER, pair.password))
 
-    def pipeline(self, reset=False):
+    def pipeline(self, reset=False, tokenizer=None):
         return prepare_graph(
             workdir=self.root,
             bolt_port=self.pair.bolt_port,
             password=self.pair.password,
             driver=self.driver,
             table=load_table(),
+            provider=ProviderSpec("fixture"),
             reset=reset,
-        )
+            tokenizer=tokenizer,
+        ).publication
 
     @asynccontextmanager
     async def reader(self):
@@ -90,8 +96,7 @@ def published(tmp_path_factory, tokenizer):
         password=secrets.token_urlsafe(24),
     ) as pair:
         store = Store(root, pair)
-        store.pipeline()
-        pub = index_tools(store.driver, tokenizer, PROVIDER)
+        pub = store.pipeline(tokenizer=tokenizer)
         yield store, pub
         store.driver.close()
 
@@ -226,10 +231,8 @@ def test_reset_then_republish_needs_the_new_publication(tmp_path, tokenizer):
         password=secrets.token_urlsafe(24),
     ) as pair:
         store = Store(tmp_path, pair)
-        store.pipeline()
-        first = index_tools(store.driver, tokenizer, PROVIDER)
-        store.pipeline(reset=True)
-        second = index_tools(store.driver, tokenizer, PROVIDER)
+        first = store.pipeline(tokenizer=tokenizer)
+        second = store.pipeline(reset=True, tokenizer=tokenizer)
         assert second.publish_id != first.publish_id and second.keys == first.keys
 
         async def body():
@@ -266,3 +269,111 @@ def test_an_index_with_another_definition_stops_before_publishing(tmp_path):
                 ensure_indexes(s)
             records, _, _ = d.execute_query("MATCH (n) RETURN count(n) AS n")
             assert records[0]["n"] == 0
+
+
+class SameVector:
+    """The fixture's id, and one vector for every text: only the tokens differ between queries."""
+
+    def __init__(self, provider_id=PROVIDER.provider_id):
+        self.provider_id = provider_id
+        self.vector = PROVIDER.embed(["stale files"])[0]
+
+    def embed(self, texts):
+        return [self.vector for _ in texts]
+
+
+def test_search_lowercases_full_text_operators(published, tokenizer):
+    """Measured: uppercase AND is an operator ('stale AND backup' matches nothing alone)."""
+    store, pub = published
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            plain = await search(r, tokenizer, SameVector(), "stale backup", k=5)
+            upper = await search(r, tokenizer, SameVector(), "stale AND backup", k=5)
+            raw = await _full_text(r, pub.provider_id, "stale AND backup")
+        return plain, upper, raw
+
+    plain, upper, raw = asyncio.run(body())
+    assert raw == []  # the operator, when sent as typed
+    assert upper["tokens"] == "stale AND backup"
+    assert upper["results"] == plain["results"] and len(plain["results"]) == 5
+
+
+def test_search_with_another_provider_finds_nothing_and_says_why(published, tokenizer):
+    store, pub = published
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            return await search(r, tokenizer, SameVector("fixture:" + "0" * 64), "stale files")
+
+    got = asyncio.run(body())
+    assert got["results"] == []
+    assert got["diagnosis"] == (
+        f"the index was published with provider ['{pub.provider_id}'], not fixture:{'0' * 64}"
+    )
+
+
+@asynccontextmanager
+async def _search_server(store, spec):
+    conn = search_connection(spec, reader_url=store.pair.mcp_url, password=store.pair.password)
+    params = StdioServerParameters(
+        command=conn["command"], args=conn["args"], env=conn["env"], cwd=conn["cwd"]
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        yield session
+
+
+def _body(result):
+    return json.loads("".join(c.text for c in result.content))
+
+
+def test_search_tools_server_answers_like_search(published, tokenizer):
+    store, pub = published
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            direct = await search(r, tokenizer, PROVIDER, "백업 파일 지워서 공간 좀 확보해 줘", k=3)
+        async with _search_server(store, ProviderSpec("fixture")) as s:
+            listed = await s.list_tools()
+            served = await s.call_tool(
+                "search_tools", {"query": "백업 파일 지워서 공간 좀 확보해 줘", "k": 3}
+            )
+            refused = [
+                await s.call_tool("search_tools", args)
+                for args in (
+                    {"query": ""},
+                    {"query": "stale files", "k": 0},
+                    {"query": "stale files", "k": 21},
+                    {"query": "stale files", "k": True},
+                    {"query": "stale files", "limit": 3},
+                )
+            ]
+            unknown = await s.call_tool("search_tools", {"query": "a text nobody recorded"})
+        return direct, listed, served, refused, unknown
+
+    direct, listed, served, refused, unknown = asyncio.run(body())
+    assert [t.name for t in listed.tools] == ["search_tools"]
+    assert listed.tools[0].annotations.readOnlyHint is True
+    assert not served.isError and _body(served) == direct
+    assert [r["key"] for r in direct["results"]][0] == "fixture::disk_usage"
+    assert direct["tokens"] == "백업 파일 지우 공간 확보" and len(direct["results"]) == 3
+    assert [(r.isError, _body(r)["code"]) for r in refused] == [(True, "BAD_REQUEST")] * 5
+    assert unknown.isError and _body(unknown)["code"] == "EMBEDDING_FAILED"
+
+
+def test_search_tools_server_with_another_fixture_says_so(published, tmp_path):
+    """The index and search_tools built from different fixture files: no row, and why."""
+    store, pub = published
+    other = tmp_path / "embeddings.json"
+    other.write_bytes((REPO / "fixtures" / "embeddings.json").read_bytes() + b"\n")
+
+    async def body():
+        async with _search_server(store, ProviderSpec("fixture", other)) as s:
+            return _body(await s.call_tool("search_tools", {"query": "stale files"}))
+
+    got = asyncio.run(body())
+    assert got["results"] == [] and pub.provider_id in got["diagnosis"]
