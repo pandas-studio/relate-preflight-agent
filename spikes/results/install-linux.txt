@@ -1,0 +1,24 @@
+# spikes/measure_install.sh in CI (job install-measure), 2026-11-19.
+# GitHub-hosted runner image ubuntu-26.04. Empty UV_CACHE_DIR and the Actions cache off;
+# setup-uv points UV_PYTHON_INSTALL_DIR at a fresh directory, so uv downloaded CPython
+# 3.13 (.python-version) during 'uv sync' and that download is counted here.
+# 'uv sync --frozen' installs the dev group too (pytest, ruff), as the README's setup does.
+# 'received' counts every process on the runner, so it is an upper bound.
+# The replay ran under unshare --net with only loopback up.
+platform: Linux x86_64
+uv: uv 0.12.13 (x86_64-unknown-linux-gnu)
+uv-sync                   6.7 s
+uv-sync-toolgraph         0.4 s
+install-relate            0.7 s
+received during install: 471.3 MiB (all interfaces but loopback)
+python: 3.13.15 (uv-managed)
+uv cache: 675.6 MiB
+.venv: 341.8 MiB
+envs/toolgraph/.venv: 78.3 MiB
+.tools (Relate): 35.4 MiB
+[ok] offline: 1.1.1.1:443 unreachable (OSError)
+[ok] offline: github.com:443 unreachable (gaierror)
+[ok] offline: api.anthropic.com:443 unreachable (gaierror)
+[ok] offline: api.openai.com:443 unreachable (gaierror)
+offline replay: exit 0, 11.6 s, RESULT: PASS
+peak RSS of the replay's process tree: 1328 MiB

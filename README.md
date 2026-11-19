@@ -14,7 +14,7 @@ uv sync --frozen --project envs/toolgraph       # toolgraph 0.4.1 (MCP SDK 2.x),
 scripts/install-relate.sh                       # Relate CLI v1.1.0, SHA256-verified
 ```
 
-Measured on macOS arm64 with an empty uv cache: the three steps took about 13 s and received at most 173 MiB, and the offline replay, with outbound connections denied except to loopback (`sandbox-exec`), then passed in 12.6 s with a peak of 1.4 GiB over its processes ([result](spikes/results/install-macos.txt), `spikes/measure_install.sh`). Linux has not been measured yet.
+Measured on macOS arm64 with an empty uv cache: the three steps took about 13 s and received at most 173 MiB, and the offline replay, with outbound connections denied except to loopback (`sandbox-exec`), then passed in 12.6 s with a peak of 1.4 GiB over its processes ([result](spikes/results/install-macos.txt), `spikes/measure_install.sh`). On an ubuntu x86_64 GitHub runner (CI job `install-measure`, which also downloads CPython 3.13): about 8 s and at most 471 MiB, then the replay in a network namespace with only loopback in 11.6 s and 1.3 GiB ([result](spikes/results/install-linux.txt)).
 
 The two environments are separate because toolgraph 0.4.1 needs `mcp>=2.1.1,<3` and `langchain-mcp-adapters` 0.3.2 needs `mcp<2` ([measured](spikes/results/mcp-version-conflict.txt)). Toolgraph only ever runs as its own process.
 
