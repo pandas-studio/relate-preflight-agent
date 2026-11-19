@@ -19,6 +19,7 @@ dist/
 .ruff_cache/
 # review/agent logs
 .dev-trio/
+.debate-conductor/
 # local checkpoint databases
 *.db
 *.db-wal
