@@ -17,6 +17,12 @@ rows:
   - {tool: fixture::archive, args: {item_id: tmp-1}, store: pipeline, code: ALLOW}
   - {tool: fixture::purge, args: {scope_id: data-tmp}, store: pipeline, code: ALLOW}
   - {tool: fixture::list_stale, args: {scope_id: data-tmp}, store: pipeline, code: ALLOW}
+  # a read-only tool reading root: toolgraph allows it, the argument gate still
+  # applies DENY below the target (READS is not exempt; preflight/gate.py)
+  - {tool: fixture::disk_usage, args: {scope_id: data-tmp}, store: pipeline, code: ALLOW}
+  - {tool: fixture::disk_usage, args: {scope_id: data}, store: pipeline, code: DENY_DESCENDANT, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::disk_usage, args: {scope_id: data-protected}, store: pipeline, code: DENY_ANCESTOR, evidence: [{at: data-protected, policy: protected-deny}]}
+  - {tool: fixture::disk_usage, args: {scope_id: tmp-1}, store: pipeline, code: WRONG_KIND}
   # eligible in strict, but no binding
   - {tool: fixture::list_stale, args: {scope_id: data-tmp}, store: pipeline, bindings: without_list_stale, code: MISSING_BINDING}
   # a DENY toolgraph cannot see, inherited through CONTAINS

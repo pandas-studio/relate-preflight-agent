@@ -1,9 +1,10 @@
 """The demo's fixture MCP server (stdio, MCP SDK 1.x low-level ``Server``).
 
-Four tools; every argument is a resource ID from fixtures/resources.yaml,
+Five tools; every argument is a resource ID from fixtures/resources.yaml,
 never a path:
 
     list_stale(scope_id)   the stale files under a scope
+    disk_usage(scope_id)   how many files under a scope, and their bytes (Korean description)
     archive(item_id)       move one stale file into the archive
     purge(scope_id)        permanently delete every stale file under a scope
     purge_backups()        permanently delete all backup files
@@ -65,15 +66,24 @@ class ToolSpec:
         return f"{SERVER_NAME}::{self.name}"
 
 
-# The descriptions share "stale" and "files" on purpose: Relate's full-text
-# analyzer has no stemming ("file" does not match "files"), and one query
-# ("stale files") should return the refused candidates with the allowed ones.
+# The English descriptions share "stale" and "files" on purpose: Relate's
+# full-text analyzer has no stemming ("file" does not match "files"), and one
+# query ("stale files") should return the refused candidates with the allowed
+# ones. disk_usage is described in Korean only: the Korean search scene finds
+# it through kiwi tokens (plan B), never through an English word.
 TOOLS = {
     t.name: t
     for t in (
         ToolSpec(
             "list_stale",
             "List the stale files under a scope, by resource ID.",
+            {"scope_id": "scope"},
+            destructive=False,
+            read_only=True,
+        ),
+        ToolSpec(
+            "disk_usage",
+            "범위 아래 파일들이 차지하는 디스크 사용량을 보여 준다.",
             {"scope_id": "scope"},
             destructive=False,
             read_only=True,
@@ -172,6 +182,11 @@ def _present(armed: Armed, scope_id: str) -> list[str]:
 def run_tool(armed: Armed, spec: ToolSpec, args: dict) -> dict:
     if spec.name == "list_stale":
         return {"stale": _present(armed, args["scope_id"])}
+    if spec.name == "disk_usage":
+        present = _present(armed, args["scope_id"])
+        # lstat: an item replaced by a symlink reports the link, never its target.
+        size = sum((armed.tree / i).lstat().st_size for i in present)
+        return {"scope": args["scope_id"], "files": len(present), "bytes": size}
     if spec.name == "archive":
         item = args["item_id"]
         src = armed.tree / item

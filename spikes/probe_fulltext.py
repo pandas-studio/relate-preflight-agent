@@ -4,7 +4,8 @@ A fresh store and Relate writer/reader pair, the demo pipeline
 (``preflight.pipeline.prepare_graph``, which ends by creating the
 ``tool_text`` index), then each term below through the reader MCP's
 ``read_cypher``, the same statement the replay uses. Expected keys are
-written by hand from the four fixture descriptions; the order is score
+written by hand from the four English fixture descriptions (``disk_usage``
+is described in Korean and matches none of these terms); the order is score
 descending, then key.
 
 Also checked: ``CREATE FULLTEXT INDEX ... IF NOT EXISTS`` run again is

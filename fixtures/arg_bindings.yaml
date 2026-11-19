@@ -11,6 +11,7 @@
 #                recursive: its descendants are checked too
 bindings:
   - {tool: "fixture::list_stale", param: scope_id, kind: resource_id, target_kind: scope, scope: recursive}
+  - {tool: "fixture::disk_usage", param: scope_id, kind: resource_id, target_kind: scope, scope: recursive}
   - {tool: "fixture::archive", param: item_id, kind: resource_id, target_kind: item, scope: single}
   - {tool: "fixture::purge", param: scope_id, kind: resource_id, target_kind: scope, scope: recursive}
 no_args:

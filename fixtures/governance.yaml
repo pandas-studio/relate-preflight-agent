@@ -1,7 +1,7 @@
 # Authored governance for the demo (toolgraph ingest-manifest).
 #
 # Every fixture tool is granted and mapped (the strict profile refuses unmapped
-# tools). The three ID-taking tools write or read the root, so toolgraph's
+# tools). The four ID-taking tools write or read the root, so toolgraph's
 # tool-level check allows them and the argument gate decides per call;
 # purge_backups writes the DENY-governed backups scope directly, so toolgraph
 # itself refuses it (DENY_VIOLATION).
@@ -11,11 +11,13 @@ policies:
   - {id: backups-deny, effect: DENY, scope: backups, description: "Backups are never deleted by automation."}
 grants:
   - {agent: cleanup-agent, tool: "fixture::list_stale", granted_by: platform-team}
+  - {agent: cleanup-agent, tool: "fixture::disk_usage", granted_by: platform-team}
   - {agent: cleanup-agent, tool: "fixture::archive", granted_by: platform-team}
   - {agent: cleanup-agent, tool: "fixture::purge", granted_by: platform-team}
   - {agent: cleanup-agent, tool: "fixture::purge_backups", granted_by: platform-team}
 data_access:
   - {tool: "fixture::list_stale", resource: "demo://resource/root", mode: READS}
+  - {tool: "fixture::disk_usage", resource: "demo://resource/root", mode: READS}
   - {tool: "fixture::archive", resource: "demo://resource/root", mode: WRITES}
   - {tool: "fixture::purge", resource: "demo://resource/root", mode: WRITES}
   - {tool: "fixture::purge_backups", resource: "demo://resource/backups", mode: WRITES}

@@ -51,9 +51,9 @@ YIELD node, score RETURN node.key AS key ORDER BY score DESC, key LIMIT 10. Ever
 a LIMIT.
 - eligible_tools, selection_explain and check_access ask toolgraph whether cleanup-agent may \
 use a tool (profile strict).
-- list_stale, archive, purge and purge_backups act on files. They take resource IDs, never \
-paths. Every call to them is checked by an execution gate first; a refusal comes back as an \
-error with a code and evidence. Do not retry a refused call unchanged: pick an allowed \
+- list_stale, disk_usage, archive, purge and purge_backups act on files. They take resource \
+IDs, never paths. Every call to them is checked by an execution gate first; a refusal comes \
+back as an error with a code and evidence. Do not retry a refused call unchanged: pick an allowed \
 alternative or ask a person.
 
 Send one tool call per turn."""

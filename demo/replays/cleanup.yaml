@@ -172,7 +172,7 @@ threads:
                     properties: {confidence: {type: String}, source: {type: String}}
               Tool:
                 type: node
-                count: 4
+                count: 5
                 properties:
                   description: {type: String}
                   destructive_hint: {type: Boolean}

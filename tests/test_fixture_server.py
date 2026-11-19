@@ -13,6 +13,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from demo.replay import manifest
 from preflight import approval
 from preflight.pipeline import fixture_server_command
 from preflight.resources import load_table
@@ -83,7 +84,13 @@ def test_catalog_mode_lists_tools_and_refuses_calls():
         return tools, res
 
     tools, res = asyncio.run(with_session(base_env(), fn))
-    assert sorted(t.name for t in tools) == ["archive", "list_stale", "purge", "purge_backups"]
+    assert sorted(t.name for t in tools) == [
+        "archive",
+        "disk_usage",
+        "list_stale",
+        "purge",
+        "purge_backups",
+    ]
     schemas = {t.name: t.inputSchema for t in tools}
     assert schemas["archive"] == {
         "type": "object",
@@ -91,13 +98,20 @@ def test_catalog_mode_lists_tools_and_refuses_calls():
         "required": ["item_id"],
         "additionalProperties": False,
     }
+    assert schemas["disk_usage"] == {
+        "type": "object",
+        "properties": {"scope_id": {"type": "string"}},
+        "required": ["scope_id"],
+        "additionalProperties": False,
+    }
     assert schemas["purge_backups"]["properties"] == {}
-    destructive = {t.name: t.annotations.destructiveHint for t in tools}
-    assert destructive == {
-        "archive": False,
-        "list_stale": False,
-        "purge": True,
-        "purge_backups": True,
+    hints = {t.name: (t.annotations.destructiveHint, t.annotations.readOnlyHint) for t in tools}
+    assert hints == {
+        "archive": (False, False),
+        "disk_usage": (False, True),
+        "list_stale": (False, True),
+        "purge": (True, False),
+        "purge_backups": (True, False),
     }
     assert res.isError and body(res)["code"] == "UNARMED"
 
@@ -153,6 +167,58 @@ def test_approved_calls_and_their_effects(armed):
         (False, {"stale": ["prot-1"]}),
     ]
     assert armed.files() == (["backup-1", "prot-1", "scratch-1"], ["tmp-1"])
+
+
+def test_disk_usage_reads_present_files_and_changes_nothing(armed):
+    """Counts and sizes are read from the table's items still in tree/; nothing changes."""
+
+    async def fn(s):
+        tree = armed.root / "tree"
+        # Sizes no template could predict: disk_usage must read the files.
+        (tree / "tmp-2").write_bytes(b"x" * 1000)
+        (tree / "prot-1").write_bytes(b"")
+        out = []
+        for tool, args in (
+            ("disk_usage", {"scope_id": "data"}),
+            ("archive", {"item_id": "tmp-1"}),
+            ("disk_usage", {"scope_id": "data"}),
+            ("disk_usage", {"scope_id": "scratch"}),
+        ):
+            before = manifest(armed.root)
+            res = await s.call_tool(tool, args, meta={approval.META_KEY: armed.token(tool, args)})
+            out.append((res.isError, body(res)))
+            if tool == "disk_usage":
+                assert manifest(armed.root) == before, tool
+        return out
+
+    tmp_1 = len("demo file tmp-1\n")
+    assert armed.run(fn) == [
+        (False, {"scope": "data", "files": 3, "bytes": tmp_1 + 1000}),
+        (False, {"archived": ["tmp-1"]}),
+        (False, {"scope": "data", "files": 2, "bytes": 1000}),
+        (False, {"scope": "scratch", "files": 1, "bytes": len("demo file scratch-1\n")}),
+    ]
+    assert armed.files() == (["backup-1", "prot-1", "scratch-1", "tmp-2"], ["tmp-1"])
+
+
+def test_disk_usage_never_sizes_a_symlink_target(armed, tmp_path):
+    """An item replaced by a symlink is sized as the link itself, not the file it points to."""
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"y" * 5000)
+
+    async def fn(s):
+        link = armed.root / "tree" / "tmp-2"
+        link.unlink()
+        link.symlink_to(outside)
+        args = {"scope_id": "data-tmp"}
+        res = await s.call_tool(
+            "disk_usage", args, meta={approval.META_KEY: armed.token("disk_usage", args)}
+        )
+        return body(res), link.lstat().st_size
+
+    got, link_size = armed.run(fn)
+    assert link_size != 5000
+    assert got == {"scope": "data-tmp", "files": 2, "bytes": len("demo file tmp-1\n") + link_size}
 
 
 def test_refusals(armed):
