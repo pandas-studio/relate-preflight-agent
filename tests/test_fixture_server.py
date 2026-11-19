@@ -14,6 +14,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from demo.replay import manifest
+from fixtures import server
 from preflight import approval
 from preflight.pipeline import fixture_server_command
 from preflight.resources import load_table
@@ -201,24 +202,111 @@ def test_disk_usage_reads_present_files_and_changes_nothing(armed):
     assert armed.files() == (["backup-1", "prot-1", "scratch-1", "tmp-2"], ["tmp-1"])
 
 
-def test_disk_usage_never_sizes_a_symlink_target(armed, tmp_path):
-    """An item replaced by a symlink is sized as the link itself, not the file it points to."""
+def _call(s, armed, tool, args):
+    return s.call_tool(tool, args, meta={approval.META_KEY: armed.token(tool, args)})
+
+
+def test_a_symlinked_item_counts_as_absent(armed, tmp_path):
+    """An item that is a link when checked: neither it nor its target is listed, sized or touched.
+
+    (A link swapped in after the check is moved or removed as a link; see fixtures/server.py.)
+    """
     outside = tmp_path / "outside"
     outside.write_bytes(b"y" * 5000)
+    link = armed.root / "tree" / "tmp-2"
 
     async def fn(s):
-        link = armed.root / "tree" / "tmp-2"
         link.unlink()
         link.symlink_to(outside)
-        args = {"scope_id": "data-tmp"}
-        res = await s.call_tool(
-            "disk_usage", args, meta={approval.META_KEY: armed.token("disk_usage", args)}
-        )
-        return body(res), link.lstat().st_size
+        out = []
+        for tool, args in (
+            ("list_stale", {"scope_id": "data-tmp"}),
+            ("disk_usage", {"scope_id": "data-tmp"}),
+            ("archive", {"item_id": "tmp-2"}),
+            ("purge", {"scope_id": "data-tmp"}),
+        ):
+            out.append(body(await _call(s, armed, tool, args)))
+        return out
 
-    got, link_size = armed.run(fn)
-    assert link_size != 5000
-    assert got == {"scope": "data-tmp", "files": 2, "bytes": len("demo file tmp-1\n") + link_size}
+    assert armed.run(fn) == [
+        {"stale": ["tmp-1"]},
+        {"scope": "data-tmp", "files": 1, "bytes": len("demo file tmp-1\n")},
+        {"code": "NOT_FOUND", "detail": "tmp-2 is not in the tree (already archived or purged)"},
+        {"purged": ["tmp-1"]},
+    ]
+    assert outside.read_bytes() == b"y" * 5000
+    assert link.is_symlink() and link.readlink() == outside
+    assert manifest(armed.root / "archive") == {"dirs": [], "files": {}}
+
+
+def test_swapped_tree_and_archive_dirs_are_never_used(armed, tmp_path):
+    """tree/ and archive/ replaced by links after arming: the server keeps using the originals."""
+    decoy_tree, decoy_archive = tmp_path / "decoy-tree", tmp_path / "decoy-archive"
+    decoy_tree.mkdir()
+    decoy_archive.mkdir()
+    for name in ("tmp-1", "tmp-2"):
+        (decoy_tree / name).write_text("decoy, must survive\n")
+    decoys_before = (manifest(decoy_tree), manifest(decoy_archive))
+
+    async def fn(s):
+        for name, decoy in (("tree", decoy_tree), ("archive", decoy_archive)):
+            (armed.root / name).rename(armed.root / f"{name}-orig")
+            (armed.root / name).symlink_to(decoy)
+        out = []
+        for tool, args in (
+            ("disk_usage", {"scope_id": "data-tmp"}),
+            ("archive", {"item_id": "tmp-1"}),
+            ("purge", {"scope_id": "data-tmp"}),
+        ):
+            out.append(body(await _call(s, armed, tool, args)))
+        return out
+
+    assert armed.run(fn) == [
+        {"scope": "data-tmp", "files": 2, "bytes": 2 * len("demo file tmp-1\n")},
+        {"archived": ["tmp-1"]},
+        {"purged": ["tmp-2"]},
+    ]
+    assert (manifest(decoy_tree), manifest(decoy_archive)) == decoys_before
+    assert decoys_before[1] == {"dirs": [], "files": {}}
+    assert sorted(p.name for p in (armed.root / "tree-orig").iterdir()) == [
+        "backup-1",
+        "prot-1",
+        "scratch-1",
+    ]
+    assert manifest(armed.root / "archive-orig") == {
+        "dirs": [],
+        "files": {"tmp-1": "demo file tmp-1\n"},
+    }
+
+
+@pytest.mark.parametrize("fail_on", ["archive", "tmp-2"])
+def test_a_failed_arming_closes_every_descriptor(tmp_path, monkeypatch, fail_on):
+    """Arming that fails after opening tree/ (or both dirs) leaves no descriptor open."""
+    real_open, opened = os.open, []
+
+    def fake_open(path, flags, *args, **kwargs):
+        if path == fail_on:
+            raise OSError(f"injected failure on {path}")
+        fd = real_open(path, flags, *args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(server.os, "open", fake_open)
+    root = tmp_path / "demo"
+    root.mkdir()
+    env = {approval.KEY_ENV: "ab" * 32, "PREFLIGHT_DEMO_ROOT": str(root)}
+    with pytest.raises(OSError, match="injected failure"):
+        server.arm(env, TABLE)
+    monkeypatch.undo()
+    assert len(opened) >= 2  # the root, then at least tree/
+    leaked = []
+    for fd in opened:
+        try:
+            os.fstat(fd)
+        except OSError:
+            continue
+        leaked.append(fd)
+    assert leaked == []
 
 
 def test_refusals(armed):

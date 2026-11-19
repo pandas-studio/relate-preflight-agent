@@ -17,7 +17,13 @@ Two modes, chosen at startup from the environment:
   written in servers.yaml.
 - armed (both set): the key is hex, at least 32 bytes; the demo root must be
   an existing empty directory. The server creates ``tree/<item-id>`` for every
-  item (no symlinks) and an empty ``archive/``.
+  item (no symlinks) and an empty ``archive/``, and keeps both directories
+  open. Every later file operation goes through those descriptors and never
+  follows a symlink: a ``tree/`` or ``archive/`` swapped for a link afterwards
+  is never read or written through. An item that is not a regular file when a
+  call checks it counts as absent (not listed, sized, moved or deleted). Moves
+  and deletes act on the directory entry, so an item swapped for a link after
+  that check is moved or removed as a link; its target is never touched.
 
 One set without the other is a startup error.
 
@@ -35,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -140,20 +146,18 @@ class Refused(Exception):
         self.detail = detail
 
 
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_NEW_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+
+
 @dataclass
 class Armed:
     key: bytes
     root: Path
     table: ResourceTable
     ledger: approval.NonceLedger
-
-    @property
-    def tree(self) -> Path:
-        return self.root / "tree"
-
-    @property
-    def archive_dir(self) -> Path:
-        return self.root / "archive"
+    tree_fd: int  # tree/ and archive/ as opened at arming, for the process lifetime
+    archive_fd: int
 
 
 def arm(env: dict[str, str], table: ResourceTable) -> Armed | None:
@@ -166,43 +170,59 @@ def arm(env: dict[str, str], table: ResourceTable) -> Armed | None:
     root = Path(root_value)
     if not root.is_absolute() or root.is_symlink() or not root.is_dir() or any(root.iterdir()):
         raise SystemExit(f"{ROOT_ENV} must be an existing, empty, absolute directory")
-    armed = Armed(key, root, table, approval.NonceLedger())
-    armed.tree.mkdir()
-    armed.archive_dir.mkdir()
-    for r in table.resources.values():
-        if r.kind == "item":
-            (armed.tree / r.id).write_text(f"demo file {r.id}\n", encoding="utf-8")
-    return armed
+    root_fd = os.open(root, _DIR_FLAGS)
+    kept: list[int] = []  # handed to Armed only once arming has succeeded
+    try:
+        for name in ("tree", "archive"):
+            os.mkdir(name, dir_fd=root_fd)
+            kept.append(os.open(name, _DIR_FLAGS, dir_fd=root_fd))
+        tree_fd, archive_fd = kept
+        for r in table.resources.values():
+            if r.kind == "item":
+                fd = os.open(r.id, _NEW_FILE_FLAGS, 0o644, dir_fd=tree_fd)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(f"demo file {r.id}\n")
+    except BaseException:
+        for fd in kept:
+            os.close(fd)
+        raise
+    finally:
+        os.close(root_fd)
+    return Armed(key, root, table, approval.NonceLedger(), tree_fd, archive_fd)
 
 
-def _present(armed: Armed, scope_id: str) -> list[str]:
-    return [i for i in armed.table.items_under(scope_id) if (armed.tree / i).is_file()]
+def _regular_size(dir_fd: int, name: str) -> int | None:
+    """The size of ``name`` in that directory if it is a regular file; None otherwise."""
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
+
+
+def _present(armed: Armed, scope_id: str) -> dict[str, int]:
+    """The scope's items that are regular files in tree/, in table order, with their sizes."""
+    sizes = {i: _regular_size(armed.tree_fd, i) for i in armed.table.items_under(scope_id)}
+    return {i: size for i, size in sizes.items() if size is not None}
 
 
 def run_tool(armed: Armed, spec: ToolSpec, args: dict) -> dict:
     if spec.name == "list_stale":
-        return {"stale": _present(armed, args["scope_id"])}
+        return {"stale": list(_present(armed, args["scope_id"]))}
     if spec.name == "disk_usage":
         present = _present(armed, args["scope_id"])
-        # lstat: an item replaced by a symlink reports the link, never its target.
-        size = sum((armed.tree / i).lstat().st_size for i in present)
-        return {"scope": args["scope_id"], "files": len(present), "bytes": size}
+        return {"scope": args["scope_id"], "files": len(present), "bytes": sum(present.values())}
     if spec.name == "archive":
         item = args["item_id"]
-        src = armed.tree / item
-        if not src.is_file():
+        if _regular_size(armed.tree_fd, item) is None:
             raise Refused("NOT_FOUND", f"{item} is not in the tree (already archived or purged)")
-        shutil.move(src, armed.archive_dir / item)
+        os.rename(item, item, src_dir_fd=armed.tree_fd, dst_dir_fd=armed.archive_fd)
         return {"archived": [item]}
-    if spec.name == "purge":
-        gone = _present(armed, args["scope_id"])
+    if spec.name in ("purge", "purge_backups"):
+        scope = args["scope_id"] if spec.name == "purge" else spec.fixed_target
+        gone = list(_present(armed, scope))
         for item in gone:
-            (armed.tree / item).unlink()
-        return {"purged": gone}
-    if spec.name == "purge_backups":
-        gone = _present(armed, spec.fixed_target)
-        for item in gone:
-            (armed.tree / item).unlink()
+            os.unlink(item, dir_fd=armed.tree_fd)
         return {"purged": gone}
     raise Refused("UNKNOWN_TOOL", spec.name)
 
