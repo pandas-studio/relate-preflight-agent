@@ -51,8 +51,10 @@ step install-relate scripts/install-relate.sh
 rx1="$(rx_bytes)"
 python3 -c "print(f'received during install: {($rx1 - $rx0) / 2**20:.1f} MiB (all interfaces but loopback)')"
 "$WORK/.venv/bin/python" -I -c 'import sys
-origin = "uv-managed" if "/uv/python/" in sys.base_prefix else "system"
-print("python:", sys.version.split()[0], f"({origin})")'
+from pathlib import Path
+managed = Path(sys.argv[1]).resolve() in Path(sys.base_prefix).resolve().parents
+print("python:", sys.version.split()[0], "(uv-managed)" if managed else "(system)")' \
+  "$(cd "$WORK" && uv python dir)"
 echo "uv cache: $(kib "$UV_CACHE_DIR")"
 echo ".venv: $(kib "$WORK/.venv")"
 echo "envs/toolgraph/.venv: $(kib "$WORK/envs/toolgraph/.venv")"
