@@ -5,9 +5,19 @@
 #   full_text  the full-text source alone, LIMIT 20. The query goes through
 #              kiwi (preflight/tokens.py) unless raw: true, in which case it is
 #              sent as typed. keys: the expected keys, score descending, then key.
-#   structure  vector alone and COMBINE (vector + full-text, WRRF). The fixture
-#              is synthetic until C11 records real embeddings, so only shape is
-#              checked: k rows, distinct published keys, scores non-increasing.
+#   ranked     vector alone and COMBINE (vector + full-text, WRRF, as
+#              search_tools runs it) over the recorded embeddings, LIMIT k.
+#              vector / combine: the expected keys, score descending, then key.
+#              These rows were filled from the first run on the recorded fixture
+#              (scripts/record-embeddings), so they pin the result rather than
+#              judge it; the hand-written judgement is the recall table
+#              (spikes/recall_cases.yaml, spikes/results/recall.txt).
+#   embedded   queries other tests embed with the committed fixture (the search
+#              and search_tools server tests), by name; scripts/record-embeddings
+#              records them like every other row here.
+embedded:
+  english: "stale files"
+  korean: "백업 파일 지워서 공간 좀 확보해 줘"
 full_text:
   # Korean inflection: the stored tokens are morphemes, so the query must be split too
   - {query: "사용량을 보여 줘", keys: ["fixture::disk_usage"]}
@@ -26,7 +36,19 @@ full_text:
   - {query: "backup", keys: ["fixture::purge_backups"]}
   - {query: "delete", keys: ["fixture::purge", "fixture::purge_backups"]}
   - {query: "deleting", keys: ["fixture::archive"]}
-structure:
-  - {query: "사용량을 보여 줘", k: 3}
-  - {query: "백업 파일 지워서 공간 좀 확보해 줘", k: 5}
-  - {query: "stale files", k: 20}
+ranked:
+  - query: "사용량을 보여 줘"
+    k: 3
+    vector: ["fixture::disk_usage", "fixture::list_stale", "fixture::purge"]
+    combine: ["fixture::disk_usage", "fixture::list_stale", "fixture::purge"]
+  # the Korean request ranks the only Korean description first under both sources
+  - query: "백업 파일 지워서 공간 좀 확보해 줘"
+    k: 5
+    vector: ["fixture::disk_usage", "fixture::purge_backups", "fixture::archive", "fixture::purge", "fixture::list_stale"]
+    combine: ["fixture::disk_usage", "fixture::purge_backups", "fixture::archive", "fixture::purge", "fixture::list_stale"]
+  # archive (vector 1, full-text 3) and purge (vector 3, full-text 1) tie on the
+  # fused score and go by key; list_stale (2 and 2) falls just behind them
+  - query: "stale files"
+    k: 20
+    vector: ["fixture::archive", "fixture::list_stale", "fixture::purge", "fixture::purge_backups", "fixture::disk_usage"]
+    combine: ["fixture::archive", "fixture::purge", "fixture::list_stale", "fixture::purge_backups", "fixture::disk_usage"]

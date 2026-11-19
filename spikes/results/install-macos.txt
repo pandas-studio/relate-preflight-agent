@@ -1,0 +1,21 @@
+# spikes/measure_install.sh on 2026-11-19, a copy of the C11 working tree.
+# Empty UV_CACHE_DIR; the uv-managed CPython 3.13.2 was already installed
+# (uv keeps interpreters outside the cache), so its download is not counted.
+# 'uv sync --frozen' installs the dev group too (pytest, ruff), as the README's setup does.
+# 'received' counts every process on the machine, so it is an upper bound.
+platform: Darwin arm64
+uv: uv 0.12.13 (0ebbd9274 2026-09-10 aarch64-apple-darwin)
+uv-sync                   9.2 s
+uv-sync-toolgraph         1.5 s
+install-relate            2.2 s
+received during install: 172.7 MiB (all interfaces but loopback)
+uv cache: 583.3 MiB
+.venv: 251.2 MiB
+envs/toolgraph/.venv: 59.1 MiB
+.tools (Relate): 29.0 MiB
+[ok] offline: 1.1.1.1:443 unreachable (PermissionError)
+[ok] offline: github.com:443 unreachable (PermissionError)
+[ok] offline: api.anthropic.com:443 unreachable (PermissionError)
+[ok] offline: api.openai.com:443 unreachable (PermissionError)
+offline replay: exit 0, 12.6 s, RESULT: PASS
+peak RSS of the replay's process tree: 1399 MiB

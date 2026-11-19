@@ -9,7 +9,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 import socket
 import sys
 
-for host, port in (("1.1.1.1", 443), ("github.com", 443), ("api.anthropic.com", 443)):
+for host, port in (("1.1.1.1", 443), ("github.com", 443), ("api.anthropic.com", 443), ("api.openai.com", 443)):
     try:
         socket.create_connection((host, port), timeout=5).close()
     except OSError as exc:

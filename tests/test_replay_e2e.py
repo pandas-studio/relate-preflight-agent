@@ -55,17 +55,17 @@ MUTATIONS = {
     # search_tools: a candidate key, the rank of the Korean query's top candidate,
     # the kiwi tokens it reports, and a fused score
     "rows": (
-        '- {key: "fixture::purge_backups", score: 0.03125}',
-        '- {key: "fixture::purge_backupz", score: 0.03125}',
+        '- {key: "fixture::purge_backups", score: 0.03149801587301587}',
+        '- {key: "fixture::purge_backupz", score: 0.03149801587301587}',
     ),
     "rank": (  # two whole rows swapped: same keys and scores, another order
-        '- {key: "fixture::disk_usage", score: 0.032266458495966696}\n'
-        '                - {key: "fixture::archive", score: 0.01639344262295082}',
-        '- {key: "fixture::archive", score: 0.01639344262295082}\n'
-        '                - {key: "fixture::disk_usage", score: 0.032266458495966696}',
+        '- {key: "fixture::disk_usage", score: 0.03278688524590164}\n'
+        '                - {key: "fixture::list_stale", score: 0.016129032258064516}',
+        '- {key: "fixture::list_stale", score: 0.016129032258064516}\n'
+        '                - {key: "fixture::disk_usage", score: 0.03278688524590164}',
     ),
     "tokens": ("tokens: 백업 파일 지우 공간 확보", "tokens: 백업 파일 지워서 공간 확보"),
-    "score": ("score: 0.0315136476426799}", "score: 0.0315}"),
+    "score": ("score: 0.032018442622950824}", "score: 0.032}"),
     # the Korean thread's one executed call, and its result
     "ko_executed": (
         "    executed:\n"

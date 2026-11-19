@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Record fixtures/embeddings.json from OpenAI text-embedding-3-small: every fixture
+# tool description and every query a replay, a test or the recall probe embeds,
+# in one request. Reads OPENAI_API_KEY from .env only and costs a fraction of a
+# cent. With --check, compare the committed fixture with that text set offline.
+#   scripts/record-embeddings [--check]
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO"
+exec env -u OPENAI_API_KEY "$REPO/.venv/bin/python" -I -m preflight.record_embeddings "$@"

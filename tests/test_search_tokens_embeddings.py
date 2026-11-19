@@ -14,7 +14,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-import yaml
 from mcp.shared.exceptions import McpError
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import ErrorData
@@ -31,6 +30,7 @@ from preflight.embeddings import (
     text_sha256,
 )
 from preflight.paths import OS_ENV_KEYS, REPO
+from preflight.record_embeddings import coverage, fixture_texts
 from preflight.search_index import (
     _EXPECTED_INDEXES,
     Publication,
@@ -50,7 +50,6 @@ from preflight.search_server import (
 )
 
 FIXTURE = REPO / "fixtures" / "embeddings.json"
-SEARCH_CASES = yaml.safe_load((REPO / "tests" / "oracle" / "search.yaml").read_text("utf-8"))
 
 
 @pytest.fixture(scope="module")
@@ -146,30 +145,12 @@ def test_synthetic_vectors_are_deterministic_unit_vectors():
     assert synthetic_vector("stale file") != a
 
 
-def _replay_queries() -> list[str]:
-    data = yaml.safe_load((REPO / "demo" / "replays" / "cleanup.yaml").read_text("utf-8"))
-    return [
-        call["args"]["query"]
-        for thread in data["threads"]
-        for step in thread["steps"]
-        for call in step["ai"].get("tool_calls", [])
-        if call["name"] == "search_tools"
-    ]
-
-
-def test_repo_fixture_covers_every_tool_and_query():
+def test_repo_fixture_is_recorded_and_holds_exactly_the_texts_embedded():
     p = FixtureProvider(FIXTURE)
-    assert p.source == "synthetic"
+    assert p.source == "recorded"
     assert p.provider_id == "fixture:" + hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
-    assert len(_replay_queries()) == 3  # the replay's search_tools calls
-    needed = (
-        [t.description for t in TOOLS.values()]
-        + [r["query"] for r in SEARCH_CASES["structure"]]
-        + _replay_queries()
-    )
-    missing = [t for t in needed if text_sha256(t) not in p._vectors]
-    assert missing == []
-    assert p.embed(["stale files"]) == [synthetic_vector("stale files")]
+    assert coverage(FIXTURE) == ([], [])
+    assert {t.description for t in TOOLS.values()} <= set(fixture_texts())
 
 
 def test_fixture_provider_never_connects(monkeypatch):
@@ -345,6 +326,29 @@ def test_build_docs_refusals(tok, tools, message):
     with pytest.raises(SearchIndexError, match=message):
         build_docs(tools, tok, stub)
     assert stub.calls == []  # refused before anything is embedded
+
+
+def test_indexing_fails_offline_when_the_fixture_lacks_a_tool_description(
+    tok, tmp_path, monkeypatch
+):
+    """The committed fixture minus one description: the index is refused, nothing connects."""
+    doc = json.loads(FIXTURE.read_bytes())
+    dropped = TOOLS["purge"].description
+    doc["entries"] = [e for e in doc["entries"] if e["text"] != dropped]
+    path = tmp_path / "e.json"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("indexing opened a connection")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    tools = sorted((t.key, t.description) for t in TOOLS.values())
+    assert len(build_docs(tools, tok, FixtureProvider(FIXTURE))) == len(TOOLS)
+    with pytest.raises(
+        EmbeddingError, match=f"no fixture entry for input sha256 {text_sha256(dropped)}"
+    ):
+        build_docs(tools, tok, FixtureProvider(path))
 
 
 # ---------------------------------------------------------------- barrier, with a stub reader

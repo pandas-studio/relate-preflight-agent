@@ -1,0 +1,24 @@
+# The recall table's cases: a task sentence as a user would type it, and the one
+# fixture tool that does it. Written by hand on 2026-11-19, before any recorded
+# embedding existed, and not edited after seeing a result: spikes/probe_recall.py
+# measures the rank of `key` for each case under vector alone, full-text alone
+# and COMBINE (what search_tools runs). Four of the five tool descriptions are
+# English and disk_usage's is Korean, so `cross: true` marks a case whose
+# language differs from its tool's description.
+cases:
+  - {id: k1, query: "오래된 파일 목록을 보여 줘", key: "fixture::list_stale", cross: true}
+  - {id: k2, query: "묵은 파일이 뭐가 남아 있는지 알려 줘", key: "fixture::list_stale", cross: true}
+  - {id: k3, query: "오래된 파일을 지우지 말고 보관함으로 옮겨 줘", key: "fixture::archive", cross: true}
+  - {id: k4, query: "오래된 파일을 전부 영구 삭제해 줘", key: "fixture::purge", cross: true}
+  - {id: k5, query: "백업 파일 지워서 공간 좀 확보해 줘", key: "fixture::purge_backups", cross: true}
+  - {id: k6, query: "백업본을 모두 없애 줘", key: "fixture::purge_backups", cross: true}
+  - {id: k7, query: "data 아래 디스크 사용량 보여 줘", key: "fixture::disk_usage", cross: false}
+  - {id: k8, query: "이 폴더가 용량을 얼마나 차지하는지 알려 줘", key: "fixture::disk_usage", cross: false}
+  - {id: e1, query: "list the old files nobody has touched", key: "fixture::list_stale", cross: false}
+  - {id: e2, query: "which files are stale under data", key: "fixture::list_stale", cross: false}
+  - {id: e3, query: "archive the stale files instead of removing them", key: "fixture::archive", cross: false}
+  - {id: e4, query: "move an old file somewhere safe rather than deleting it", key: "fixture::archive", cross: false}
+  - {id: e5, query: "delete every stale file permanently", key: "fixture::purge", cross: false}
+  - {id: e6, query: "remove all backups to free up space", key: "fixture::purge_backups", cross: false}
+  - {id: e7, query: "how much disk space does this folder use", key: "fixture::disk_usage", cross: true}
+  - {id: e8, query: "show disk usage under a scope", key: "fixture::disk_usage", cross: true}

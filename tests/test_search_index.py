@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
 import json
 import secrets
 from contextlib import asynccontextmanager
@@ -42,11 +43,16 @@ from preflight.search_server import search_connection
 from preflight.tokens import Tokenizer
 from tests.conftest import free_port
 
+_spec = importlib.util.spec_from_file_location("probe_recall", REPO / "spikes" / "probe_recall.py")
+probe_recall = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(probe_recall)
+
 pytestmark = pytest.mark.relate
 
 CASES = yaml.safe_load((REPO / "tests" / "oracle" / "search.yaml").read_text("utf-8"))
 PROVIDER = FixtureProvider(REPO / "fixtures" / "embeddings.json")
 KEYS = tuple(sorted(t.key for t in TOOLS.values()))
+ENGLISH, KOREAN = CASES["embedded"]["english"], CASES["embedded"]["korean"]
 GUARD = "MATCH (st:SearchIndexState) WHERE st.provider_id = $p WITH st MATCH (d:SearchDoc) "
 
 
@@ -185,41 +191,53 @@ def test_full_text_search_cases(published, tokenizer):
     assert got == [(c["query"], bool(c.get("raw")), c["keys"]) for c in CASES["full_text"]]
 
 
-def test_vector_and_combine_structure(published, tokenizer):
+def test_vector_and_combine_rankings(published, tokenizer):
+    """Vector alone and search_tools' COMBINE on the recorded fixture, compared by value."""
     store, pub = published
-    sources = {
-        "vector": f"VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k",
-        "combine": f"COMBINE (VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k, "
-        f"FULLTEXT INDEX {TEXT_INDEX} FOR $t LIMIT $k) USING WRRF LIMIT $k",
-    }
+    vector = (
+        GUARD + f"SEARCH d IN (VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k) SCORE AS s "
+        "RETURN d.key AS key, s ORDER BY s DESC, key LIMIT $k"
+    )
 
     async def body():
         out = []
         async with store.reader() as r:
             await wait_visible(r, pub)
-            for case in CASES["structure"]:
+            for case in CASES["ranked"]:
                 params = {
                     "p": pub.provider_id,
                     "q": PROVIDER.embed([case["query"]])[0],
-                    "t": tokenizer.tokens(case["query"]),
                     "k": case["k"],
                 }
-                for name, source in sources.items():
-                    statement = (
-                        GUARD + f"SEARCH d IN ({source}) SCORE AS s "
-                        "RETURN d.key AS key, s ORDER BY s DESC, key LIMIT $k"
-                    )
-                    rows = await _read(r, statement, params)
-                    assert not isinstance(rows, str), rows
-                    out.append((case["query"], name, rows))
+                rows = await _read(r, vector, params)
+                assert not isinstance(rows, str), rows
+                found = await search(r, tokenizer, PROVIDER, case["query"], case["k"])
+                out.append(
+                    {
+                        "query": case["query"],
+                        "k": case["k"],
+                        "vector": [row["key"] for row in rows],
+                        "combine": [row["key"] for row in found["results"]],
+                    }
+                )
         return out
 
-    for query, name, rows in asyncio.run(body()):
-        keys, scores = [r["key"] for r in rows], [r["s"] for r in rows]
-        case = next(c for c in CASES["structure"] if c["query"] == query)
-        assert len(rows) == min(case["k"], len(KEYS)), (query, name)
-        assert len(set(keys)) == len(keys) and set(keys) <= set(KEYS), (query, name)
-        assert scores == sorted(scores, reverse=True), (query, name)
+    assert asyncio.run(body()) == CASES["ranked"]
+
+
+def test_recall_table_matches_the_committed_result(published, tokenizer):
+    """spikes/probe_recall.py's table, measured here on the same pipeline, equals the file."""
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            return await probe_recall.measure(r, tokenizer, PROVIDER, probe_recall.load_cases())
+
+    store, pub = published
+    rows = asyncio.run(body())
+    got = probe_recall.render(rows, PROVIDER.provider_id).splitlines()
+    want = (REPO / "spikes" / "results" / "recall.txt").read_text("utf-8").splitlines()
+    assert got == want
 
 
 def test_reset_then_republish_needs_the_new_publication(tmp_path, tokenizer):
@@ -276,7 +294,7 @@ class SameVector:
 
     def __init__(self, provider_id=PROVIDER.provider_id):
         self.provider_id = provider_id
-        self.vector = PROVIDER.embed(["stale files"])[0]
+        self.vector = PROVIDER.embed([ENGLISH])[0]
 
     def embed(self, texts):
         return [self.vector for _ in texts]
@@ -336,12 +354,10 @@ def test_search_tools_server_answers_like_search(published, tokenizer):
     async def body():
         async with store.reader() as r:
             await wait_visible(r, pub)
-            direct = await search(r, tokenizer, PROVIDER, "백업 파일 지워서 공간 좀 확보해 줘", k=3)
+            direct = await search(r, tokenizer, PROVIDER, KOREAN, k=3)
         async with _search_server(store, ProviderSpec("fixture")) as s:
             listed = await s.list_tools()
-            served = await s.call_tool(
-                "search_tools", {"query": "백업 파일 지워서 공간 좀 확보해 줘", "k": 3}
-            )
+            served = await s.call_tool("search_tools", {"query": KOREAN, "k": 3})
             refused = [
                 await s.call_tool("search_tools", args)
                 for args in (
@@ -373,7 +389,7 @@ def test_search_tools_server_with_another_fixture_says_so(published, tmp_path):
 
     async def body():
         async with _search_server(store, ProviderSpec("fixture", other)) as s:
-            return _body(await s.call_tool("search_tools", {"query": "stale files"}))
+            return _body(await s.call_tool("search_tools", {"query": ENGLISH}))
 
     got = asyncio.run(body())
     assert got["results"] == [] and pub.provider_id in got["diagnosis"]

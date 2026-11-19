@@ -63,7 +63,8 @@ IDs, never paths. Every call to them is checked by an execution gate first; a re
 back as an error with a code and evidence. Do not retry a refused call unchanged: pick an allowed \
 alternative or ask a person.
 
-Send one tool call per turn."""
+Start every new request with search_tools, given the request in the user's words, before you \
+read the graph or call a file tool. Send one tool call per turn."""
 
 
 class AgentState(MessagesState):
