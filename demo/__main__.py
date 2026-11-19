@@ -11,7 +11,9 @@ model, with the file's AIMessages; ``--check`` then verifies the run
 the committed fixture (``fixtures/embeddings.json``) and nothing connects
 outside loopback. ``--live`` uses Claude through ``ChatAnthropic`` and OpenAI
 embeddings for the search index and ``search_tools``, and needs
-``ANTHROPIC_API_KEY`` and ``OPENAI_API_KEY`` in the repository's ``.env``.
+``ANTHROPIC_API_KEY`` and ``OPENAI_API_KEY`` in the repository's ``.env``; with
+the three ``LANGFUSE_*`` values there too it is traced in Langfuse
+(``demo/tracing.py``). A replay is never traced.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -41,6 +44,7 @@ from demo.replay import (
     token_leaks,
 )
 from demo.runtime import open_runtime
+from demo.tracing import TracingError, open_tracing
 from preflight.apikey import ANTHROPIC, OPENAI, read_key
 from preflight.embeddings import ProviderSpec
 
@@ -147,6 +151,32 @@ async def run_live(task: str, workdir: Path) -> int:
     if missing:
         print(f"--live needs {' and '.join(missing)} in the repository's .env", file=sys.stderr)
         return 2
+    try:
+        tracing = open_tracing()  # before anything costs money: a bad key stops here
+    except TracingError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    thread_id = f"live-{secrets.token_hex(4)}"
+    config = _config(thread_id)
+    if tracing is not None:
+        config = tracing.config(config, thread_id)
+    print(f"thread {thread_id}, Langfuse tracing {'on' if tracing else 'off'}")
+    try:
+        state = await _live_agent(task, workdir, openai_key, api_key, config)
+    finally:
+        if tracing is not None:
+            tracing.shutdown()
+    for m in state["messages"]:
+        calls = getattr(m, "tool_calls", None)
+        print(f"--- {m.type}" + (f" {json.dumps(calls)}" if calls else ""))
+        print(text_of(m.content)[:2000])
+    print("gate log:", json.dumps(state["gate_log"], indent=1))
+    if tracing is not None:
+        print(f"Langfuse session: {thread_id}")
+    return 0
+
+
+async def _live_agent(task: str, workdir: Path, openai_key: str, api_key: str, config: dict):
     from langchain_anthropic import ChatAnthropic
 
     async with open_runtime(workdir, ProviderSpec("live"), api_key=openai_key) as rt:
@@ -162,15 +192,7 @@ async def run_live(task: str, workdir: Path) -> int:
         guarded = Guarded(rt.gate, rt.fixture_session)
         async with AsyncSqliteSaver.from_conn_string(str(workdir / "checkpoints.sqlite")) as saver:
             app = build_graph(model, rt.read_tools, guarded, saver)
-            state = await app.ainvoke(
-                {"messages": [HumanMessage(task)], "gate_log": []}, _config("live")
-            )
-    for m in state["messages"]:
-        calls = getattr(m, "tool_calls", None)
-        print(f"--- {m.type}" + (f" {json.dumps(calls)}" if calls else ""))
-        print(text_of(m.content)[:2000])
-    print("gate log:", json.dumps(state["gate_log"], indent=1))
-    return 0
+            return await app.ainvoke({"messages": [HumanMessage(task)], "gate_log": []}, config)
 
 
 def main(argv: list[str] | None = None) -> int:

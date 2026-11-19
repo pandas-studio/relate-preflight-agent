@@ -15,6 +15,7 @@ dependencies = [
     "kiwipiepy==0.24.1",
     "kiwipiepy-model==0.24.0",
     "httpx>=0.28,<0.29",
+    "langfuse==5.2.0",
 ]
 
 [dependency-groups]

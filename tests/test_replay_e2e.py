@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+import demo.__main__ as demo_main
+import demo.tracing as demo_tracing
 from demo.__main__ import run_replay
 
 pytestmark = pytest.mark.relate
@@ -14,7 +16,12 @@ pytestmark = pytest.mark.relate
 REPLAY = Path(__file__).resolve().parent.parent / "demo" / "replays" / "cleanup.yaml"
 
 
-def test_replay_passes(tmp_path):
+def test_replay_passes(tmp_path, monkeypatch):
+    def no_tracing(*args, **kwargs):
+        raise AssertionError("a replay opened Langfuse tracing")
+
+    monkeypatch.setattr(demo_main, "open_tracing", no_tracing)
+    monkeypatch.setattr(demo_tracing, "Tracing", no_tracing)
     assert asyncio.run(run_replay(REPLAY, tmp_path / "run", check=True)) == 0
 
 
