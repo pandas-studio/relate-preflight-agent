@@ -4,7 +4,9 @@
 # cut (macOS: sandbox-exec denying outbound connections except to loopback;
 # Linux: unshare --net with only loopback up, sudo).
 #
-# Prints, path-free: the platform, wall time of each install step, bytes received
+# Prints, path-free: the platform, the venv's Python (uv-managed or system; uv
+# keeps managed interpreters outside the cache, so one already installed is
+# neither downloaded nor counted), wall time of each install step, bytes received
 # on the network interfaces during the install (every process on the machine
 # counts, so it is an upper bound), the on-disk size of the uv cache, both
 # venvs and the Relate binary, then the replay's wall time, its RESULT line and
@@ -48,6 +50,9 @@ step uv-sync-toolgraph uv sync --frozen --project envs/toolgraph
 step install-relate scripts/install-relate.sh
 rx1="$(rx_bytes)"
 python3 -c "print(f'received during install: {($rx1 - $rx0) / 2**20:.1f} MiB (all interfaces but loopback)')"
+"$WORK/.venv/bin/python" -I -c 'import sys
+origin = "uv-managed" if "/uv/python/" in sys.base_prefix else "system"
+print("python:", sys.version.split()[0], f"({origin})")'
 echo "uv cache: $(kib "$UV_CACHE_DIR")"
 echo ".venv: $(kib "$WORK/.venv")"
 echo "envs/toolgraph/.venv: $(kib "$WORK/envs/toolgraph/.venv")"
