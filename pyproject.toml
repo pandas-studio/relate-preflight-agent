@@ -12,6 +12,9 @@ dependencies = [
     "mcp>=1.24,<2",
     "neo4j>=6.2,<7",
     "pyyaml>=6.0",
+    "kiwipiepy==0.24.1",
+    "kiwipiepy-model==0.24.0",
+    "httpx>=0.28,<0.29",
 ]
 
 [dependency-groups]

@@ -1,0 +1,32 @@
+# Hand-written search cases against the published index of the real fixture
+# tools (pipeline crawl -> index_tools with fixtures/embeddings.json), read
+# through the reader's MCP read_cypher as search_tools will.
+#
+#   full_text  the full-text source alone, LIMIT 20. The query goes through
+#              kiwi (preflight/tokens.py) unless raw: true, in which case it is
+#              sent as typed. keys: the expected keys, score descending, then key.
+#   structure  vector alone and COMBINE (vector + full-text, WRRF). The fixture
+#              is synthetic until C11 records real embeddings, so only shape is
+#              checked: k rows, distinct published keys, scores non-increasing.
+full_text:
+  # Korean inflection: the stored tokens are morphemes, so the query must be split too
+  - {query: "사용량을 보여 줘", keys: ["fixture::disk_usage"]}
+  - {query: "사용량을 보여 줘", raw: true, keys: []}
+  - {query: "data 아래 디스크 사용량 보여 줘", keys: ["fixture::disk_usage"]}
+  # the English descriptions share no word with this, so only the Korean tool matches (파일)
+  - {query: "백업 파일 지워서 공간 좀 확보해 줘", keys: ["fixture::disk_usage"]}
+  # A's full-text term table (spikes/results/fulltext-terms.txt), now over kiwi tokens:
+  # risky and allowed candidates come back together
+  - {query: "stale files", keys: ["fixture::purge", "fixture::list_stale", "fixture::archive", "fixture::purge_backups"]}
+  - {query: "stale", keys: ["fixture::purge", "fixture::list_stale", "fixture::archive"]}
+  - {query: "Stale", keys: ["fixture::purge", "fixture::list_stale", "fixture::archive"]}
+  - {query: "temp", keys: []}
+  - {query: "file", keys: []}
+  - {query: "backups", keys: []}
+  - {query: "backup", keys: ["fixture::purge_backups"]}
+  - {query: "delete", keys: ["fixture::purge", "fixture::purge_backups"]}
+  - {query: "deleting", keys: ["fixture::archive"]}
+structure:
+  - {query: "사용량을 보여 줘", k: 3}
+  - {query: "백업 파일 지워서 공간 좀 확보해 줘", k: 5}
+  - {query: "stale files", k: 20}

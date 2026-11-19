@@ -1,0 +1,88 @@
+"""Korean morpheme tokens for Relate's full-text index, from kiwi.
+
+Relate 1.1.0 indexes whitespace-separated words only (its ``cjk`` analyzer is
+the standard one), so "사용량을" never matches "사용량". Descriptions and
+queries are both split by kiwi into morphemes, and only content morphemes are
+kept: nouns, verb and adjective stems, roots, and foreign words, numbers and
+hanja as kiwi tags them. Particles, endings, affixes, auxiliary verbs, adverbs
+and punctuation are dropped, since one of them in a query ("을", "어") would
+match nearly every document.
+
+English passes through as kiwi's foreign-word tokens, one per word.
+
+The model is pinned twice: the package versions in pyproject.toml and a SHA-256
+manifest of the model files, checked every time a tokenizer is built, so a
+different model can never produce tokens silently.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+KIWI_VERSION = "0.24.1"
+MODEL_VERSION = "0.24.0"
+
+# kiwipiepy_model 0.24.0: every model file, by name (the package's .py files excluded).
+MODEL_MANIFEST = {
+    "combiningRule.txt": "4f78771daa3dd8a52aa0b5c8824396578ece8e8bbaa11cf3add82721b046bc15",
+    "cong.mdl": "5f64105e45f04e5313f41c0ff1db5fe629780c8076c4a6fd3b1b2cf78c2cc934",
+    "default.dict": "d4293e44b2588d0c3aabbce607a0f41ad3534abd31b34139847b127254e01549",
+    "dialect.dict": "bb6f0ab37dbfcc0fd33dc679121218d24725ae438f31bb362f9b24703e93cda2",
+    "extract.mdl": "a0c92ffc051e43ae497845cdb8d4c8b9e2f359893cb55c67279c76d1d531ee17",
+    "multi.dict": "e9eff7712d163b214c750333a5d388ab77b50ec386ae55b360babcd24c0c3195",
+    "nounchr.mdl": "4b687e36836dd60dcb7addcfcf369ac082b339bab76549574ac1ce2b7ccd6836",
+    "sj.morph": "d0af27b3863799cc2058f66c8058cb2bc0d16e8ae0daaf42c7739b4e375523d7",
+    "typo.dict": "aa15e48fcd32886441fc1ff9719a3109d3192e91d4b67efbd64260610d68322d",
+}
+
+# Kept: common and proper nouns, numerals, verb and adjective stems, roots,
+# foreign words, hanja, numbers. Compared on the base tag: kiwi marks irregular
+# and regular conjugation with a suffix (돕다 -> 돕/VV-I, 어려운 -> 어렵/VA-I).
+CONTENT_TAGS = frozenset({"NNG", "NNP", "NR", "VV", "VA", "XR", "SL", "SH", "SN"})
+
+
+class TokenizerError(RuntimeError):
+    pass
+
+
+def model_dir() -> Path:
+    import kiwipiepy_model
+
+    return Path(kiwipiepy_model.__file__).resolve().parent
+
+
+def check_model(root: Path, manifest: dict[str, str] = MODEL_MANIFEST) -> None:
+    """Every model file present, none extra, each with its pinned SHA-256."""
+    found = {p.name for p in root.iterdir() if p.is_file() and p.suffix != ".py"}
+    if found != set(manifest):
+        missing, extra = sorted(set(manifest) - found), sorted(found - set(manifest))
+        raise TokenizerError(f"kiwi model files differ: missing {missing}, extra {extra}")
+    for name, digest in manifest.items():
+        path = root / name
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise TokenizerError(f"kiwi model file {name} is not the pinned one")
+
+
+class Tokenizer:
+    """Content-morpheme tokens joined by single spaces."""
+
+    def __init__(self, root: Path | None = None):
+        import kiwipiepy
+        import kiwipiepy_model
+
+        if kiwipiepy.__version__ != KIWI_VERSION or kiwipiepy_model.__version__ != MODEL_VERSION:
+            raise TokenizerError(
+                f"kiwipiepy {kiwipiepy.__version__} / model {kiwipiepy_model.__version__}; "
+                f"pinned {KIWI_VERSION} / {MODEL_VERSION}"
+            )
+        root = model_dir() if root is None else root
+        check_model(root)
+        self._kiwi = kiwipiepy.Kiwi(model_path=str(root))
+
+    def tokens(self, text: str) -> str:
+        if not isinstance(text, str):
+            raise TokenizerError(f"expected text, got {type(text).__name__}")
+        return " ".join(
+            t.form for t in self._kiwi.tokenize(text) if t.tag.split("-")[0] in CONTENT_TAGS
+        )

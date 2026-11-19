@@ -40,8 +40,8 @@ D. the single publish plan v9 adopts: one publish into a store with no
 
 Every read goes through the reader's MCP ``read_cypher`` (``--read-only=live
 --safe``), as ``search_tools`` will. Both servers run with
-``RELATE_PREVIEW=hybrid-search``; until plan B adds it to
-``preflight/relate_server.py`` the probe adds it here. Expected values are
+``RELATE_PREVIEW=hybrid-search``, which ``preflight/relate_server.py`` sets
+for every server it starts. Expected values are
 written from the document layout below; fused scores are computed from the
 documented formula ``sum(weight / (constant + rank + 1))``.
 
@@ -69,16 +69,6 @@ import preflight.relate_server as relate_server
 
 D = 1536
 FAILURES: list[str] = []
-_serve_env = relate_server.serve_env
-
-
-def _preview_env(user, password, base_env=None):
-    env = _serve_env(user, password, base_env)
-    env["RELATE_PREVIEW"] = "hybrid-search"
-    return env
-
-
-relate_server.serve_env = _preview_env
 
 
 def vec(*pairs: tuple[int, float]) -> list[float]:

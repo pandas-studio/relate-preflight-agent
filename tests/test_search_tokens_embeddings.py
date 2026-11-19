@@ -1,0 +1,397 @@
+"""kiwi tokens, the model manifest, and the embedding providers (no Relate needed)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import math
+import socket
+import struct
+import time
+
+import httpx
+import pytest
+import yaml
+
+from fixtures.server import TOOLS
+from preflight import embeddings, tokens
+from preflight.embeddings import (
+    DIMENSIONS,
+    EmbeddingError,
+    FixtureProvider,
+    LiveProvider,
+    synthetic_vector,
+    text_sha256,
+)
+from preflight.paths import REPO
+from preflight.search_index import (
+    _EXPECTED_INDEXES,
+    Publication,
+    SearchIndexError,
+    build_docs,
+    ensure_indexes,
+    search_fp,
+    wait_visible,
+)
+
+FIXTURE = REPO / "fixtures" / "embeddings.json"
+SEARCH_CASES = yaml.safe_load((REPO / "tests" / "oracle" / "search.yaml").read_text("utf-8"))
+
+
+@pytest.fixture(scope="module")
+def tok():
+    return tokens.Tokenizer()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "범위 아래 파일들이 차지하는 디스크 사용량을 보여 준다.",
+            "범위 아래 파일 차지 디스크 사용량 보이",
+        ),
+        ("사용량을 보여 줘", "사용량 보이"),
+        ("data 아래 디스크 사용량 보여 줘", "data 아래 디스크 사용량 보이"),
+        ("백업 파일 지워서 공간 좀 확보해 줘", "백업 파일 지우 공간 확보"),
+        # English: one foreign-word token per word; the comma is dropped, a final period stays
+        (
+            "List the stale files under a scope, by resource ID.",
+            "List the stale files under a scope by resource ID.",
+        ),
+        ("stale files", "stale files"),
+        # irregular and regular conjugation carry a tag suffix (VV-I, VA-I, VV-R)
+        ("돕다", "돕"),
+        ("어려운 파일", "어렵 파일"),
+        ("추워서 파일을 지웠다", "춥 파일 지우"),
+        ("", ""),
+        ("   ", ""),
+        ("!!! ...", ""),
+    ],
+)
+def test_tokens(tok, text, expected):
+    assert tok.tokens(text) == expected
+
+
+def test_every_fixture_description_has_tokens(tok):
+    assert all(tok.tokens(t.description) for t in TOOLS.values())
+
+
+def test_installed_model_matches_the_manifest():
+    tokens.check_model(tokens.model_dir())
+
+
+def _fake_model(tmp_path):
+    root = tmp_path / "model"
+    root.mkdir()
+    for name in ("a.mdl", "b.dict"):
+        (root / name).write_bytes(name.encode())
+    (root / "__init__.py").write_text("")
+    manifest = {n: hashlib.sha256(n.encode()).hexdigest() for n in ("a.mdl", "b.dict")}
+    return root, manifest
+
+
+def test_model_check_refuses_a_changed_missing_or_extra_file(tmp_path):
+    root, manifest = _fake_model(tmp_path)
+    tokens.check_model(root, manifest)
+    (root / "a.mdl").write_bytes(b"other")
+    with pytest.raises(tokens.TokenizerError, match="a.mdl is not the pinned one"):
+        tokens.check_model(root, manifest)
+    (root / "a.mdl").unlink()
+    with pytest.raises(tokens.TokenizerError, match=r"missing \['a.mdl'\]"):
+        tokens.check_model(root, manifest)
+    (root / "a.mdl").write_bytes(b"a.mdl")
+    (root / "c.mdl").write_bytes(b"c")
+    with pytest.raises(tokens.TokenizerError, match=r"extra \['c.mdl'\]"):
+        tokens.check_model(root, manifest)
+
+
+def test_model_check_refuses_a_symlinked_file(tmp_path):
+    root, manifest = _fake_model(tmp_path)
+    real = tmp_path / "real"
+    real.write_bytes(b"a.mdl")
+    (root / "a.mdl").unlink()
+    (root / "a.mdl").symlink_to(real)
+    with pytest.raises(tokens.TokenizerError, match="a.mdl is not the pinned one"):
+        tokens.check_model(root, manifest)
+
+
+def test_tokenizer_refuses_a_model_that_fails_the_manifest(tmp_path):
+    root, _ = _fake_model(tmp_path)
+    with pytest.raises(tokens.TokenizerError, match="kiwi model files differ"):
+        tokens.Tokenizer(root)
+
+
+# ---------------------------------------------------------------- embeddings
+
+
+def test_synthetic_vectors_are_deterministic_unit_vectors():
+    a, b = synthetic_vector("stale files"), synthetic_vector("stale files")
+    assert a == b and len(a) == DIMENSIONS
+    assert math.isclose(math.sqrt(sum(x * x for x in a)), 1.0, rel_tol=1e-9)
+    assert synthetic_vector("stale file") != a
+
+
+def test_repo_fixture_covers_every_tool_and_structure_query():
+    p = FixtureProvider(FIXTURE)
+    assert p.source == "synthetic"
+    assert p.provider_id == "fixture:" + hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+    needed = [t.description for t in TOOLS.values()] + [
+        r["query"] for r in SEARCH_CASES["structure"]
+    ]
+    missing = [t for t in needed if text_sha256(t) not in p._vectors]
+    assert missing == []
+    assert p.embed(["stale files"]) == [synthetic_vector("stale files")]
+
+
+def test_fixture_provider_never_connects(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the fixture provider opened a connection")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    p = FixtureProvider(FIXTURE)
+    assert len(p.embed([t.description for t in TOOLS.values()])) == len(TOOLS)
+    with pytest.raises(EmbeddingError, match="no fixture entry for input sha256"):
+        p.embed(["a text nobody recorded"])
+
+
+def _write(tmp_path, doc) -> object:
+    path = tmp_path / "e.json"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _doc(source="synthetic", entries=None):
+    entries = entries if entries is not None else [{"sha256": text_sha256("x"), "text": "x"}]
+    return {
+        "source": source,
+        "model": embeddings.MODEL,
+        "dimensions": DIMENSIONS,
+        "entries": entries,
+    }
+
+
+def _b64(values) -> str:
+    return base64.b64encode(struct.pack(f"<{len(values)}f", *values)).decode()
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda d: d.update(source="guessed"), "source must be one of"),
+        (lambda d: d.update(model="text-embedding-3-large"), "is not text-embedding-3-small"),
+        (lambda d: d.update(dimensions=512), "with 1536 dimensions"),
+        (lambda d: d.pop("entries"), "expected source, model, dimensions, entries"),
+        (lambda d: d.update(entries={}), "entries must be a list"),
+        (lambda d: d.update(entries=None), "entries must be a list"),
+        (lambda d: d["entries"][0].update(text="y"), "does not match its sha256"),
+        (lambda d: d["entries"].append(dict(d["entries"][0])), "repeats an earlier text"),
+        (lambda d: d["entries"][0].update(vector=_b64([0.0] * DIMENSIONS)), "must have exactly"),
+    ],
+)
+def test_malformed_synthetic_fixtures_are_refused(tmp_path, change, message):
+    doc = _doc()
+    change(doc)
+    with pytest.raises(EmbeddingError, match=message):
+        FixtureProvider(_write(tmp_path, doc))
+
+
+def test_recorded_fixture_round_trip_and_length_check(tmp_path):
+    values = [0.0] * DIMENSIONS
+    values[3] = 0.5
+    good = [{"sha256": text_sha256("x"), "text": "x", "vector": _b64(values)}]
+    p = FixtureProvider(_write(tmp_path, _doc("recorded", good)))
+    assert p.source == "recorded" and p.embed(["x"]) == [values]
+    short = [{"sha256": text_sha256("x"), "text": "x", "vector": _b64(values[:-1])}]
+    with pytest.raises(EmbeddingError, match="6140 bytes, expected 6144"):
+        FixtureProvider(_write(tmp_path, _doc("recorded", short)))
+    nan = list(values)
+    nan[0] = float("nan")
+    bad = [{"sha256": text_sha256("x"), "text": "x", "vector": _b64(nan)}]
+    with pytest.raises(EmbeddingError, match="finite number"):
+        FixtureProvider(_write(tmp_path, _doc("recorded", bad)))
+    missing = [{"sha256": text_sha256("x"), "text": "x"}]
+    with pytest.raises(EmbeddingError, match="must have exactly"):
+        FixtureProvider(_write(tmp_path, _doc("recorded", missing)))
+
+
+KEY = "sk-test-NOT-A-REAL-KEY-0123456789"
+
+
+def _live(handler) -> LiveProvider:
+    return LiveProvider(KEY, client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_live_provider_request_and_reordered_response():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url, request.headers["authorization"], json.loads(request.content)))
+        rows = [
+            {"index": 1, "embedding": [0.0, 1.0] + [0.0] * (DIMENSIONS - 2)},
+            {"index": 0, "embedding": [1.0] + [0.0] * (DIMENSIONS - 1)},
+        ]
+        return httpx.Response(200, json={"data": rows, "model": embeddings.MODEL})
+
+    got = _live(handler).embed(["a", "b"])
+    assert seen == [
+        (
+            httpx.URL(embeddings.OPENAI_URL),
+            f"Bearer {KEY}",
+            {"model": embeddings.MODEL, "input": ["a", "b"], "encoding_format": "float"},
+        )
+    ]
+    assert [v[:2] for v in got] == [[1.0, 0.0], [0.0, 1.0]]
+    assert LiveProvider.provider_id == "live:text-embedding-3-small:1536"
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (httpx.Response(401, json={"error": {"message": f"bad key {KEY}"}}), "HTTP 401"),
+        (httpx.Response(200, json={"data": []}), "expected 1 embeddings"),
+        (httpx.Response(200, json={"nope": 1}), "unexpected shape"),
+        (httpx.Response(200, text="not json"), "unexpected shape"),
+        (
+            httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0] * 8}]}),
+            "expected 1536 values, got 8",
+        ),
+    ],
+)
+def test_live_provider_refusals_never_echo_the_key(response, message):
+    with pytest.raises(EmbeddingError, match=message) as exc:
+        _live(lambda request: response).embed(["a"])
+    assert KEY not in str(exc.value) and "NOT-A-REAL" not in repr(exc.value)
+
+
+def test_live_provider_network_error_never_echoes_the_key():
+    def handler(request):
+        raise httpx.ConnectError(f"cannot reach, key {KEY}")
+
+    with pytest.raises(EmbeddingError, match="request failed: ConnectError") as exc:
+        _live(handler).embed(["a"])
+    assert KEY not in str(exc.value) and exc.value.__cause__ is None
+
+
+# ---------------------------------------------------------------- documents
+
+
+class Stub:
+    provider_id = "fixture:stub"
+
+    def __init__(self):
+        self.calls = []
+
+    def embed(self, texts):
+        self.calls.append(list(texts))
+        return [synthetic_vector(t) for t in texts]
+
+
+def test_build_docs_orders_by_key_and_records_what_they_came_from(tok):
+    stub = Stub()
+    docs = build_docs([("b::x", "stale files"), ("a::y", "사용량을 보여 줘")], tok, stub)
+    assert [(d["key"], d["tokens"]) for d in docs] == [
+        ("a::y", "사용량 보이"),
+        ("b::x", "stale files"),
+    ]
+    assert stub.calls == [["사용량을 보여 줘", "stale files"]]
+    assert docs[0]["emb"] == synthetic_vector("사용량을 보여 줘")
+    assert docs[0]["search_fp"] == search_fp("사용량을 보여 줘", "fixture:stub")
+    assert search_fp("x", "fixture:a") != search_fp("x", "fixture:b")
+
+
+@pytest.mark.parametrize(
+    ("tools", "message"),
+    [
+        ([], "no exposed tools"),
+        ([("a::x", "one"), ("a::x", "two")], r"repeat: \['a::x'\]"),
+        ([("a::x", None)], "a::x has no description"),
+        ([("a::x", "   ")], "a::x has no description"),
+        ([("a::x", "!!!")], "no searchable tokens"),
+        ([("", "stale")], "a tool has no key"),
+    ],
+)
+def test_build_docs_refusals(tok, tools, message):
+    stub = Stub()
+    with pytest.raises(SearchIndexError, match=message):
+        build_docs(tools, tok, stub)
+    assert stub.calls == []  # refused before anything is embedded
+
+
+# ---------------------------------------------------------------- barrier, with a stub reader
+
+
+class _Text:
+    def __init__(self, text):
+        self.text = text
+
+
+class _Result:
+    def __init__(self, body):
+        self.content, self.isError = [_Text(json.dumps(body))], False
+
+
+class StubReader:
+    """Answers the barrier's reads as a reader showing ``pub`` would, after ``delay`` s."""
+
+    def __init__(self, pub, delay=0.0, stall=False):
+        self.pub, self.delay, self.stall, self.calls = pub, delay, stall, 0
+
+    async def call_tool(self, name, args):
+        self.calls += 1
+        if self.stall:
+            await asyncio.Event().wait()
+        await asyncio.sleep(self.delay)
+        rows = [{"pid": self.pub.publish_id, "key": k} for k in self.pub.keys]
+        return _Result({"rows": rows, "error": None})
+
+
+PUB = Publication("p" * 32, "fixture:stub", ("a::x", "b::y"))
+
+
+def test_barrier_passes_on_a_reader_showing_the_publication():
+    reader = StubReader(PUB)
+    asyncio.run(wait_visible(reader, PUB, timeout=1))
+    assert reader.calls == 2  # vector, full-text
+
+
+@pytest.mark.parametrize("reader", [StubReader(PUB, delay=0.2), StubReader(PUB, stall=True)])
+def test_barrier_deadline_bounds_a_slow_or_stalled_reader(reader):
+    async def run():  # the outer limit turns a barrier that ignores its deadline into a failure
+        await asyncio.wait_for(wait_visible(reader, PUB, timeout=0.1), 2)
+
+    started = time.monotonic()
+    with pytest.raises(SearchIndexError, match="within 0.1 s"):
+        asyncio.run(run())
+    assert time.monotonic() - started < 0.5
+
+
+def test_index_definitions_must_be_node_indexes():
+    class Session:
+        def __init__(self, entity):
+            self.entity = entity
+
+        def run(self, statement, **params):
+            if not statement.startswith("SHOW INDEXES"):
+                return Done()
+            return [
+                {
+                    "name": name,
+                    "type": kind,
+                    "entityType": self.entity,
+                    "labelsOrTypes": labels,
+                    "properties": props,
+                    "options": {"indexConfig": config},
+                }
+                for name, (kind, labels, props, config) in sorted(_EXPECTED_INDEXES.items())
+            ]
+
+    class Done:
+        def consume(self):
+            return None
+
+    ensure_indexes(Session("NODE"))
+    with pytest.raises(SearchIndexError, match="is not the expected definition"):
+        ensure_indexes(Session("RELATIONSHIP"))

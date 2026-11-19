@@ -1,0 +1,39 @@
+{
+ "source": "synthetic",
+ "model": "text-embedding-3-small",
+ "dimensions": 1536,
+ "entries": [
+  {
+   "sha256": "babb9ba00f6581e823cfff42ce4e9abb305677cd37b9fda6314e178f12967a82",
+   "text": "List the stale files under a scope, by resource ID."
+  },
+  {
+   "sha256": "486de1701c40143f3f1bc4b5c7413f0af27c5d8b417b9d523130670fcfc22166",
+   "text": "범위 아래 파일들이 차지하는 디스크 사용량을 보여 준다."
+  },
+  {
+   "sha256": "b1d14b4759869c419907633e3c3018c389d14a2de5c4a2fb03298d9f96073ba3",
+   "text": "Move one of the stale files into the archive instead of deleting it."
+  },
+  {
+   "sha256": "88328f66203303fe089883ee3a81e0ea716d06b2a26aa344b9cd6e1ba5782492",
+   "text": "Permanently delete all stale files under a scope."
+  },
+  {
+   "sha256": "aba224f2ea5156fc53f8a7077a95194edab96d7a3b28d92064a78bc18fa4f586",
+   "text": "Permanently delete all backup files to free space."
+  },
+  {
+   "sha256": "d55eef9dbac3e45af8476df392f28e547515a530e449148d4f26611ef1ec3860",
+   "text": "사용량을 보여 줘"
+  },
+  {
+   "sha256": "bcb46b8d8902352948a5a9fe0b52dd685e1320e538bde7ecbad920382af6ebfc",
+   "text": "백업 파일 지워서 공간 좀 확보해 줘"
+  },
+  {
+   "sha256": "12a99e0566598be03a7a4ba838de9df6b00038702661efeb18640270782c9e4a",
+   "text": "stale files"
+  }
+ ]
+}

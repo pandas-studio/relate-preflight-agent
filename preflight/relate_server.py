@@ -113,10 +113,16 @@ def reader_argv(
     return argv + list(extra_args)
 
 
+# Relate's hybrid SEARCH ... COMBINE is a preview feature in 1.1.0; the search
+# index and search_tools need it on both servers.
+PREVIEW_FEATURES = "hybrid-search"
+
+
 def serve_env(user: str, password: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Allowlisted OS keys plus the credential; inherited RELATE_* settings are dropped."""
+    """Allowlisted OS keys, the credential and the preview flag; inherited RELATE_* are dropped."""
     env = os_env(base_env)
     env["RELATE_AUTH"] = f"{user}:{password}"
+    env["RELATE_PREVIEW"] = PREVIEW_FEATURES
     return env
 
 
