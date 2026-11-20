@@ -105,7 +105,10 @@ async def open_runtime(workdir: Path, provider: ProviderSpec, api_key: str | Non
     workdir = workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     if any(workdir.iterdir()):
-        raise SystemExit(f"{workdir} is not empty; a run starts from an empty directory")
+        raise SystemExit(
+            f"{workdir} is not empty; a run starts from an empty directory "
+            "(remove it, or pass another --workdir)"
+        )
     table = load_table()
     demo_root = workdir / "demo-root"
     demo_root.mkdir()

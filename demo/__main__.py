@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import json
 import secrets
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -50,6 +51,7 @@ from preflight.embeddings import ProviderSpec
 
 LIVE_MODEL = "claude-opus-5-5"
 RECURSION_LIMIT = 40
+INSPECT = "MATCH (n) UNWIND labels(n) AS label RETURN label, count(*) AS n ORDER BY label"
 
 
 class Report:
@@ -142,7 +144,15 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
         files = [db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")]
         report.expect("no token in the checkpoint files", token_leaks(files, tokens), [])
     print("RESULT:", "PASS" if not report.failures else f"FAIL ({', '.join(report.failures)})")
+    print_store(workdir)
     return 1 if report.failures else 0
+
+
+def print_store(workdir: Path) -> None:
+    """Where the run's Relate store is, and a command that opens it (the servers are gone)."""
+    store = shlex.quote(str(workdir / "store"))
+    print(f"store: {workdir / 'store'}")
+    print(f'  open it: scripts/relate query --database {store} --read-only --jsonl "{INSPECT}"')
 
 
 async def run_live(task: str, workdir: Path) -> int:
@@ -173,6 +183,7 @@ async def run_live(task: str, workdir: Path) -> int:
     print("gate log:", json.dumps(state["gate_log"], indent=1))
     if tracing is not None:
         print(f"Langfuse session: {thread_id}")
+    print_store(workdir)
     return 0
 
 

@@ -28,3 +28,5 @@ dist/
 # memtomem local artifacts (ADR-0011 project_local tier)
 .memtomem/*.local/
 .memtomem/.staging/
+# a replay run kept for inspection (README: scripts/replay --workdir demo-run)
+demo-run/

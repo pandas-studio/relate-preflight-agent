@@ -10,6 +10,7 @@ import pytest
 import demo.__main__ as demo_main
 import demo.tracing as demo_tracing
 from demo.__main__ import run_replay
+from demo.snapshot import SNAPSHOT, differences, graph_dump
 
 pytestmark = pytest.mark.relate
 
@@ -23,6 +24,11 @@ def test_replay_passes(tmp_path, monkeypatch):
     monkeypatch.setattr(demo_main, "open_tracing", no_tracing)
     monkeypatch.setattr(demo_tracing, "Tracing", no_tracing)
     assert asyncio.run(run_replay(REPLAY, tmp_path / "run", check=True)) == 0
+    # The graph this run left is the committed one, but for the four run-drawn values
+    # (README: Where the data lives). This run has its own password, approval key and
+    # work directory, and in CI its own machine and user, so this is also the check
+    # that the file holds none of those (demo/snapshot.py).
+    assert differences(graph_dump(tmp_path / "run" / "store"), graph_dump(SNAPSHOT)) == []
 
 
 # The cleanup thread's purge(data) refusal; disk_usage(data) in ko-search has

@@ -1,0 +1,32 @@
+# spikes/probe_store_inspect.py, measured 2026-11-20 on macOS arm64, Relate CLI v1.1.0
+[ok] replay into <run1>: exit 0
+[ok] replay into <run2>: exit 0
+
+1. direct open, no server, no password, no RELATE_PREVIEW
+   labels: [{"c": 1, "l": "Agent"}, {"c": 1, "l": "ContainmentState"}, {"c": 1, "l": "GraphMeta"}, {"c": 1, "l": "MCPServer"}, {"c": 2, "l": "Policy"}, {"c": 11, "l": "Resource"}, {"c": 5, "l": "SearchDoc"}, {"c": 1, "l": "SearchIndexState"}, {"c": 5, "l": "Tool"}]
+   info: {"layout": "native_dir", "codec": "parquet", "node_count": 28, "rel_count": 27, "total_bytes": 84249, "wal_segments": 1}
+
+2. sizes
+   directory store: 84249 bytes
+   .rl bundle: 114688 bytes
+   json: 161443 bytes
+
+3. raw-byte scan: positive controls, then local paths
+   directory store: controls 1/3 (compressed: a miss proves nothing); local-path hits 0
+   .rl bundle: controls 1/3 (compressed: a miss proves nothing); local-path hits 0
+   json: controls 3/3 (readable); local-path hits 0
+
+4. values that differ between the two replays (graph read by Cypher)
+   same node identities: True (28)
+   differs: GraphMeta:singleton.instance_id
+   differs: GraphMeta:singleton.updated_at
+   differs: MCPServer:fixture.last_crawled_at
+   differs: SearchIndexState:?.publish_id
+   graph_dump (those masked, every other node/relationship property): equal=True
+
+5. older values: the replay store's WAL, and a deleted value in a clone
+   <run1> WAL after the servers stop: [8] bytes
+   <run2> WAL after the servers stop: [8] bytes
+   markers: {'KEEP-live-0001': 1, 'KEEP-second-0003': 1, 'GONE-deleted-0002': 0}
+   markers.rl: {'KEEP-live-0001': 1, 'KEEP-second-0003': 1, 'GONE-deleted-0002': 0}
+   markers-back: {'KEEP-live-0001': 1, 'KEEP-second-0003': 1, 'GONE-deleted-0002': 0}

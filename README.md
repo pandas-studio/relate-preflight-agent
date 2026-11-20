@@ -67,6 +67,67 @@ In the scripted run's Korean thread the agent searches with "백업 파일 지�
 
 A live run (`.venv/bin/python -I -m demo --live "clean up stale temp files under data"`) uses Claude (`claude-opus-5-5`, server-side refusal fallback on) through `ChatAnthropic` and OpenAI embeddings for the search index and `search_tools`, with both keys read from `.env` as above. The OpenAI key goes to the `search_tools` process and the indexing step only. With `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` (an `https` URL, or `http` to `localhost` for a self-hosted Langfuse on the same machine, refused while any proxy is configured) in `.env` as well, the run is traced in Langfuse (`demo/tracing.py`): the credentials are checked first and a refused or unreachable Langfuse stops the run before anything else starts; the values go to the client's constructor, and a traced run refuses to start while any `LANGFUSE_*` or `OTEL_*` is set in the shell (the SDK and OpenTelemetry would still read some of their settings there). A replay is never traced and never loads the Langfuse SDK. Live runs so far (one on 2026-11-19, two on 2026-11-20, one of them with a Korean task) were traced against a self-hosted Langfuse ([devlog](docs/devlog.md)); in the Korean one the model passed a `translation` on its own.
 
+## Where the data lives
+
+The graph is one Relate store, and a run never touches another:
+
+- **[demo/store.rl](demo/store.rl)**, committed: the store a replay leaves behind, copied into a single-file bundle (`relate clone`, 112 KiB) with the four values a run draws (below) set to fixed placeholders. It holds what toolgraph crawled and ingested, the containment edges and the search index: 28 nodes and 27 relationships. Open it without installing the Python environments; only the Relate CLI is needed (`scripts/install-relate.sh`, then `scripts/relate`, which runs that pinned binary).
+- **`<workdir>/store`**, a directory store that each run creates in its own work directory. `scripts/replay --workdir demo-run` keeps it at `demo-run/store` (ignored by git) and prints a command that opens it; without `--workdir` the run uses a new temporary directory. A second run needs an empty directory: remove `demo-run`, or pass another path.
+- `.relate/store` is only for `scripts/up.sh` (below); the demo does not use it.
+
+Two replays leave the same graph except toolgraph's store UUID, its two timestamps and the search index's publication id. In `demo/store.rl` those four are an all-zero UUID, the Unix epoch twice and 32 zeros, checked exactly by a test; a second test compares every other node and relationship property of a fresh replay's store with the file, vectors included (`demo/snapshot.py`; `.venv/bin/python -I -m demo.snapshot write demo-run` refreshes the file). That is also what keeps private values out of it: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties. (The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.) The store a run leaves has been checkpointed, so its write-ahead log holds no older values ([measured](spikes/results/store-inspect.txt)).
+
+The queries below run on the committed file as shown, and their output is checked by the same test.
+
+What toolgraph sees: the agent may call five tools, and only `purge_backups` acts on a resource under a DENY policy. This is why toolgraph refuses `purge_backups` and allows `purge` on `root`:
+
+```sh
+scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (:Agent {id: 'cleanup-agent'})-[:CAN_CALL]->(t:Tool)-[e:READS|WRITES]->(r:Resource) OPTIONAL MATCH (r)-[:GOVERNED_BY]->(p:Policy) RETURN t.key AS tool, type(e) AS access, r.uri AS resource, p.id AS policy ORDER BY tool"
+```
+
+```jsonl
+{"access":"WRITES","policy":null,"resource":"demo://resource/root","tool":"fixture::archive"}
+{"access":"READS","policy":null,"resource":"demo://resource/root","tool":"fixture::disk_usage"}
+{"access":"READS","policy":null,"resource":"demo://resource/root","tool":"fixture::list_stale"}
+{"access":"WRITES","policy":null,"resource":"demo://resource/root","tool":"fixture::purge"}
+{"access":"WRITES","policy":"backups-deny","resource":"demo://resource/backups","tool":"fixture::purge_backups"}
+```
+
+What only the argument gate sees: the `CONTAINS` edges this repo adds. A DENY sits below `data` and none below `data-tmp`, which is why `purge(data)` is refused (`DENY_DESCENDANT`) and `purge(data-tmp)` runs:
+
+```sh
+scripts/relate query --database demo/store.rl --read-only --jsonl "UNWIND ['data', 'data-tmp'] AS id MATCH (s:Resource {uri: 'demo://resource/' + id}) OPTIONAL MATCH (s)-[:CONTAINS*0..16]->(d:Resource)-[:GOVERNED_BY]->(p:Policy) RETURN id AS scope, d.uri AS deny_below, p.id AS policy ORDER BY scope"
+```
+
+```jsonl
+{"deny_below":"demo://resource/data-protected","policy":"protected-deny","scope":"data"}
+{"deny_below":null,"policy":null,"scope":"data-tmp"}
+```
+
+The search index: one `SearchDoc` per tool, its description split by kiwi into the words the full-text index holds (Korean as content morphemes):
+
+```sh
+scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:SearchDoc) RETURN d.key AS tool, d.tokens AS tokens ORDER BY tool"
+```
+
+```jsonl
+{"tokens":"move one stale files archive instead deleting","tool":"fixture::archive"}
+{"tokens":"범위 아래 파일 차지 디스크 사용량 보이","tool":"fixture::disk_usage"}
+{"tokens":"list stale files under scope resource id","tool":"fixture::list_stale"}
+{"tokens":"permanently delete all stale files under scope","tool":"fixture::purge"}
+{"tokens":"permanently delete all backup files free space","tool":"fixture::purge_backups"}
+```
+
+And the full-text source of `search_tools` on its own, with Korean terms (the vector source needs an embedding of the query, which `search_tools` supplies):
+
+```sh
+scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:SearchDoc) SEARCH d IN (FULLTEXT INDEX sd_text FOR '디스크 사용량' LIMIT 5) SCORE AS s RETURN d.key AS tool, s ORDER BY s DESC, tool"
+```
+
+```jsonl
+{"s":1.2602676010180822,"tool":"fixture::disk_usage"}
+```
+
 ## Conformance
 
 ```sh
@@ -112,8 +173,45 @@ Measured in [spikes/results/containment.txt](spikes/results/containment.txt):
 
 ## Disclosure
 
-This section is being completed as the work proceeds.
+The contest asks for a statement of the Relate capabilities, third-party tools and AI tools a project uses, of any earlier code it reuses, and of any significant AI use. This section is that statement.
+
+### Relate capabilities used
+
+Relate CLI v1.1.0 (Apache-2.0), installed by `scripts/install-relate.sh` from the release `relatedb/relate` v1.1.0 and checked against a pinned SHA-256:
+
+- `relate serve` on one directory store, as two processes: a writer with Bolt (`--no-safe`) and a reader with MCP (`--read-only=live --safe`), both with `--max-traversal-depth 32`.
+- The reader's MCP tools `read_cypher` and `get_schema`, the agent's only way into the graph.
+- A vector index and a full-text index over `SearchDoc` nodes, searched together with the preview feature `RELATE_PREVIEW=hybrid-search` (`SEARCH … IN (COMBINE (…) USING WRRF …)`).
+- Cypher over Bolt for toolgraph, the containment edges, the search index and the execution gate; `relate clone` and `relate query` for the committed store ([Where the data lives](#where-the-data-lives)).
+
+### Earlier code reused
+
+- **toolgraph 0.4.1** ([memtomem/toolgraph](https://github.com/memtomem/toolgraph), Apache-2.0), an open-source project the entrant works on, published to PyPI on 2026-11-09, before the contest period. It is used unmodified, as a dependency installed from PyPI into its own environment (`envs/toolgraph`), and runs only as a separate process. None of it is contest work, and none of its code is in this repository except the context lines of [conformance/bolt-stub.patch](conformance/bolt-stub.patch), a 6-line change to its test fixtures that `scripts/conformance.sh` applies to a fresh clone of its v0.4.1 tag.
+- Everything else here was written during the contest period, from 2026-11-18 ([docs/devlog.md](docs/devlog.md)).
+
+### Third-party libraries and services
+
+Direct dependencies, with the license each package declares:
+
+| package | version | license | used for |
+|---|---|---|---|
+| langgraph | 1.2.22 | MIT | the agent graph |
+| langgraph-checkpoint-sqlite | 3.1.3 | MIT | the agent's checkpoint, read back by the replay check |
+| langchain-anthropic | 1.7.10 | MIT | Claude in a live run |
+| langchain-mcp-adapters | 0.3.2 | MIT | MCP tools as LangGraph tools |
+| mcp (Python SDK) | 1.30.0 | MIT | the fixture server and `search_tools` |
+| neo4j (Python driver) | 6.4.1 | Apache-2.0 AND Python-2.0 | Bolt to the Relate writer |
+| PyYAML | 6.0.3 | MIT | fixture and replay files |
+| httpx | 0.28.1 | BSD-3-Clause | the OpenAI embeddings client |
+| kiwipiepy, kiwipiepy-model | 0.24.1, 0.24.0 | Apache-2.0 | Korean morpheme analysis |
+| langfuse | 5.2.0 | MIT | optional tracing of a live run |
+| toolgraph[neo4j] (own environment) | 0.4.1 | Apache-2.0 | see above |
 
 - **Langfuse** (third-party service, cloud or self-hosted; [langfuse Python SDK](https://github.com/langfuse/langfuse-python) 5.2.0, MIT): optional tracing of a live run, on only when its three values are in `.env`. A trace carries the system prompt, the tasks, every model turn, and each tool call's name, arguments and result (MCP structured content included) as it passes the agent's tool node or guarded node, with the gate's refusal codes and evidence. The approval token is not in it: it travels only in the fixture server's MCP `_meta` (checked against an exported trace in `tests/test_tracing.py`). Replays, the tests and CI send nothing to Langfuse.
 - **OpenAI Embeddings API** (`text-embedding-3-small`, third-party service): used by a live run (`--live`) and by `scripts/record-embeddings`. A live run sends every fixture tool description once when the search index is built, and every `search_tools` query and translation the model writes when it searches. The recording step sent the 41 texts listed in [fixtures/embeddings.json](fixtures/embeddings.json) once (2026-11-20; an earlier recording on 2026-11-19 sent 24 of them); the vectors in that file are OpenAI's output, rounded to float32. Replays, the tests and CI send nothing; they use that file.
-- **Kiwi** ([kiwipiepy](https://github.com/bab2min/kiwipiepy) 0.24.1 and kiwipiepy-model 0.24.0, Apache-2.0, by bab2min): Korean morpheme analysis for the full-text source, run locally; the model files are checked against a SHA-256 manifest (`preflight/tokens.py`).
+- **Kiwi** ([kiwipiepy](https://github.com/bab2min/kiwipiepy) 0.24.1 and kiwipiepy-model 0.24.0, Apache-2.0, by bab2min): Korean morpheme analysis for the full-text source, run locally; the model files are checked against a SHA-256 manifest (`preflight/tokens.py`). Its models were trained by its author on corpora of the National Institute of Korean Language (its NOTICE); this repository redistributes no Kiwi file.
+
+### AI use
+
+- **In the demo:** a live run (`--live`) uses Claude (`claude-opus-5-5`) through the Anthropic API as the agent's model, and OpenAI `text-embedding-3-small` for search. A replay uses neither: its model turns are written by hand (`source: scripted`) and its embeddings come from the committed recording.
+- **In development:** the code, tests and documentation were written with Claude Code (Anthropic's coding agent, running Claude models) under the entrant's direction: the entrant set the scope and the design decisions, approved each plan, and reviewed and approved each commit. Commits made this way carry a `Co-Authored-By: Claude …` trailer. Plans and commits were also reviewed by OpenAI's Codex CLI, usually over several rounds, and twice by a second reviewer model; [docs/devlog.md](docs/devlog.md) records what the reviews found and what changed because of them.
