@@ -78,7 +78,7 @@ def test_dump_refuses_indistinguishable_nodes(tmp_path):
 
 def test_readme_queries_match_the_snapshot():
     blocks = QUERY_BLOCK.findall(README.read_text(encoding="utf-8"))
-    assert len(blocks) == 4, "README lost a query block, or the block format changed"
+    assert len(blocks) == 5, "README lost a query block, or the block format changed"
     for command, expected in blocks:
         argv = shlex.split(command)
         out = subprocess.run(
