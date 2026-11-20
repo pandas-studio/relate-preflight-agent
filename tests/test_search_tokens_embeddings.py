@@ -86,6 +86,27 @@ def tok():
         # resource IDs split at the hyphen, as before the cleaning
         ("data-tmp", "data tmp"),
         ("tmp-1", "tmp 1"),
+        # kiwi cuts "backups." in two (ba + ckups., or back + ups.): touching pieces are one word
+        ("Delete the backups.", "delete backups"),
+        ("backups.", "backups"),
+        ("백업backups.파일", "백업 backups 파일"),
+        (
+            "😀백업backups.파일",
+            "백업 backups 파일",
+        ),  # an astral-plane prefix: offsets are code points
+        ("backups. backups.", "backups backups"),
+        ("backups.\tbackups.", "backups backups"),
+        ("backups.\nfiles", "backups files"),
+        # a number or hanja between two Latin runs keeps them apart
+        ("abc123def", "abc 123 def"),
+        ("abc漢字def", "abc 漢字 def"),
+        # words kiwi does not cut are as before the join
+        ("foo.bar", "foo.bar"),
+        ("e-mail", "e mail"),
+        ("U.S.A.", "u.s.a"),
+        ("v2.0", "v 2.0"),
+        ("camelCase", "camelcase"),
+        ("Remove backups, then files.", "remove backups files"),
         # mixed Korean and English: the Korean path is unchanged, the English word is cleaned
         ("오래된 file을 Delete 해 줘.", "file delete 하"),
         ("data 아래 오래된 임시 파일을 정리해 줘", "data 아래 임시 파일 정리"),
@@ -115,6 +136,43 @@ def test_fixture_description_tokens_by_value(tok):
         "purge": "permanently delete all stale files under scope",
         "purge_backups": "permanently delete all backup files free space",
     }
+
+
+class _Tok:
+    def __init__(self, form, tag, start, length=None):
+        self.form, self.tag, self.start = form, tag, start
+        self.len = len(form) if length is None else length
+
+
+def test_content_forms_joins_a_run_of_touching_foreign_words():
+    """kiwi's token shape, written by hand: every touching SL run becomes the text it covers."""
+    text = "abcdef gh.ij 파일"
+    toks = [
+        _Tok("ab", "SL", 0),
+        _Tok("cd", "SL", 2),
+        _Tok("ef", "SL", 4),  # three pieces in a row: one word
+        _Tok("gh", "SL", 7),  # one space after "ef": a new word
+        _Tok(".", "SF", 9),  # another tag between two SL tokens: not joined
+        _Tok("ij", "SL", 10),
+        _Tok("파일", "NNG", 13),
+    ]
+    assert tokens.content_forms(text, toks) == ["abcdef", "gh", "ij", "파일"]
+    # another token between two SL tokens whose offsets touch: still not joined
+    # (a join that filtered other tags out first would give "abcd")
+    barrier = [_Tok("ab", "SL", 0), _Tok("x", "SO", 2, 0), _Tok("cd", "SL", 2)]
+    assert tokens.content_forms("abcd", barrier) == ["ab", "cd"]
+    # offsets out of order or overlapping: not touching, so separate words
+    assert tokens.content_forms("abcd", [_Tok("cd", "SL", 2), _Tok("ab", "SL", 0)]) == [
+        "cd",
+        "ab",
+    ]
+    assert tokens.content_forms("abcd", [_Tok("abc", "SL", 0), _Tok("cd", "SL", 2)]) == [
+        "abc",
+        "cd",
+    ]
+    # a joined run that is a stop word, or only punctuation, leaves nothing
+    assert tokens.content_forms("the", [_Tok("th", "SL", 0), _Tok("e", "SL", 2)]) == []
+    assert tokens.content_forms("..", [_Tok(".", "SL", 0), _Tok(".", "SL", 1)]) == []
 
 
 def test_stop_words_are_lucenes_33():
@@ -344,6 +402,7 @@ def test_build_docs_orders_by_key_and_records_what_they_came_from(tok):
     assert search_fp("x", "fixture:a") != search_fp("x", "fixture:b")
     # the same description and provider under another token policy: another fingerprint
     assert search_fp("x", "fixture:a", "kiwi-content-v0") != search_fp("x", "fixture:a")
+    assert search_fp("x", "fixture:a", "kiwi-content+sl-clean-v1") != search_fp("x", "fixture:a")
 
 
 @pytest.mark.parametrize(

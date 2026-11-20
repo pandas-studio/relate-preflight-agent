@@ -9,8 +9,12 @@ and punctuation are dropped, since one of them in a query ("을", "어") would
 match nearly every document.
 
 English comes out of kiwi as foreign-word (``SL``) tokens, one per word,
-with any punctuation glued to a word's edge (``scope.``). Those tokens alone
-are cleaned (``TOKEN_POLICY``): characters that are neither letters nor digits
+with any punctuation glued to a word's edge (``scope.``). kiwi 0.24.1 also
+cuts some words with a period after them in two (``backups.`` -> ``ba`` +
+``ckups.``, measured), so foreign-word tokens that touch in the text (one ends
+where the next starts, with no other token between) are first joined back
+into the text they cover. Those tokens alone are then cleaned
+(``TOKEN_POLICY``): characters that are neither letters nor digits
 (``str.isalnum``, so ``café`` keeps its ``é``) are stripped from both ends, the
 rest is lowercased, and Lucene's 33 English stop words are dropped. Korean
 morphemes, numbers and hanja are kept as kiwi gives them. Documents and
@@ -49,8 +53,8 @@ MODEL_MANIFEST = {
 CONTENT_TAGS = frozenset({"NNG", "NNP", "NR", "VV", "VA", "XR", "SL", "SH", "SN"})
 
 # The cleaning applied to foreign-word (SL) tokens; bump the version whenever
-# tokens() changes what it returns for the same text.
-TOKEN_POLICY = "kiwi-content+sl-clean-v1"
+# tokens() changes what it returns for the same text. v2: touching SL tokens are joined.
+TOKEN_POLICY = "kiwi-content+sl-clean-v2"
 
 # Lucene's EnglishAnalyzer.ENGLISH_STOP_WORDS_SET (org.apache.lucene.analysis.en),
 # copied as a fixed list: the full-text index uses Relate's standard-no-stop-words
@@ -94,6 +98,40 @@ def clean_foreign(form: str) -> str:
     return "" if word in ENGLISH_STOP_WORDS else word
 
 
+def content_forms(text: str, tokens) -> list[str]:
+    """Content forms from kiwi tokens (each with ``form``, ``tag``, ``start``, ``len``), in order.
+
+    A run of SL tokens in which each starts where the previous one ends is one
+    word: its form is the text it covers. kiwi's offsets are indices into the
+    Python string (code points, measured).
+    """
+    out: list[str] = []
+    run_start = run_end = None
+
+    def flush():
+        nonlocal run_start
+        if run_start is not None:
+            word = clean_foreign(text[run_start:run_end])
+            if word:
+                out.append(word)
+        run_start = None
+
+    for t in tokens:
+        tag = t.tag.split("-")[0]
+        if tag == "SL":
+            if run_start is not None and t.start == run_end:
+                run_end = t.start + t.len
+                continue
+            flush()
+            run_start, run_end = t.start, t.start + t.len
+            continue
+        flush()
+        if tag in CONTENT_TAGS:
+            out.append(t.form)
+    flush()
+    return out
+
+
 class Tokenizer:
     """Content-morpheme tokens joined by single spaces."""
 
@@ -115,12 +153,4 @@ class Tokenizer:
     def tokens(self, text: str) -> str:
         if not isinstance(text, str):
             raise TokenizerError(f"expected text, got {type(text).__name__}")
-        out = []
-        for t in self._kiwi.tokenize(text):
-            tag = t.tag.split("-")[0]
-            if tag not in CONTENT_TAGS:
-                continue
-            form = clean_foreign(t.form) if tag == "SL" else t.form
-            if form:
-                out.append(form)
-        return " ".join(out)
+        return " ".join(content_forms(text, self._kiwi.tokenize(text)))
