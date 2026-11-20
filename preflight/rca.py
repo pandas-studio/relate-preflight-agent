@@ -23,8 +23,6 @@ from __future__ import annotations
 
 import json
 import re
-import secrets
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -481,21 +479,27 @@ def build(workdir: Path) -> Path:
 
     Every thread's document is built and checked before anything is written, and after
     the load every label and relationship type this module writes is counted against them.
-    The store is built under a name of its own in ``workdir`` and renamed to ``rca`` only
-    when complete, so a failed build removes only what it made, never another build's store.
+
+    A build first claims ``rca`` by creating it, which fails if anything is there, so two
+    builds of one run cannot both proceed. It works in a temporary directory of its own
+    inside ``workdir`` and moves the finished store onto its own empty claim. On failure it
+    removes the temporary directory and its claim, and the claim only while still empty:
+    nothing this build did not create is ever removed.
     """
     db, store, rca = workdir / "checkpoints.sqlite", workdir / "store", workdir / "rca"
-    if rca.exists():
-        raise RcaError(f"{rca} exists; an RCA store is built once per run")
-    graph = policy_graph(store)
-    docs = []
-    with tempfile.TemporaryDirectory() as tmp_name:
-        tmp = Path(tmp_name)
-        for thread in threads(db):
-            trace = ingest(db, thread, tmp / f"trace-{len(docs)}.json")
-            docs.append(document(thread, trace, attribute(history(db, thread)), graph))
-        staging = workdir / f".rca-{secrets.token_hex(8)}"
-        try:
+    try:
+        rca.mkdir()
+    except FileExistsError as exc:
+        raise RcaError(f"{rca} exists; an RCA store is built once per run") from exc
+    try:
+        graph = policy_graph(store)
+        docs = []
+        with tempfile.TemporaryDirectory(dir=workdir, prefix=".rca-") as tmp_name:
+            tmp = Path(tmp_name)
+            for thread in threads(db):
+                trace = ingest(db, thread, tmp / f"trace-{len(docs)}.json")
+                docs.append(document(thread, trace, attribute(history(db, thread)), graph))
+            staging = tmp / "store"
             clone = subprocess.run(
                 [str(RELATE_BIN), "clone", str(store), str(staging)],
                 capture_output=True,
@@ -514,13 +518,17 @@ def build(workdir: Path) -> Path:
             written, expected = counts(staging), expected_counts(docs)
             if written != expected:
                 raise RcaError(f"wrote {written}, expected {expected}")
+            # onto this build's own empty claim (POSIX rename replaces an empty directory)
             try:
-                staging.rename(rca)  # refused when another build's rca is already there
+                staging.rename(rca)
             except OSError as exc:
                 raise RcaError(f"{rca} could not be written: {exc}") from exc
-        except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+    except BaseException:
+        try:
+            rca.rmdir()  # only an empty directory: this build's claim, never a store
+        except OSError:
+            pass
+        raise
     return rca
 
 

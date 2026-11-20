@@ -618,6 +618,8 @@ def test_a_clone_that_fails_after_creating_its_directory_leaves_none(run, tmp_pa
 
     copy = tmp_path / "run"
     shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
+    (copy / ".rca-not-ours").mkdir()  # a directory this build did not make
+    (copy / ".rca-not-ours" / "sentinel").write_text("keep")
     real = subprocess.run
 
     def failing_clone(argv, *args, **kwargs):
@@ -631,13 +633,27 @@ def test_a_clone_that_fails_after_creating_its_directory_leaves_none(run, tmp_pa
     with pytest.raises(RcaError, match="clone"):
         build(copy)
     assert not (copy / "rca").exists()
+    assert [d.name for d in copy.glob(".rca-*")] == [".rca-not-ours"]
+    assert (copy / ".rca-not-ours" / "sentinel").read_text() == "keep"
+
+
+@pytest.mark.relate
+def test_an_existing_rca_even_empty_is_refused_and_left_alone(run, tmp_path):
+    import shutil
+
+    copy = tmp_path / "run"
+    shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
+    (copy / "rca").mkdir()
+    with pytest.raises(RcaError, match="exists"):
+        build(copy)
+    assert (copy / "rca").is_dir() and not any((copy / "rca").iterdir())
     assert not list(copy.glob(".rca-*"))
 
 
 @pytest.mark.relate
-def test_a_failed_build_leaves_a_competing_builds_store_alone(run, tmp_path, monkeypatch):
-    """Another build writes rca while this one is loading: this one fails at the rename and
-    removes only its own staging directory."""
+def test_a_second_build_while_one_runs_is_refused(run, tmp_path, monkeypatch):
+    """The first build has claimed rca when the second starts: the second is refused at
+    once, removes nothing, and the first completes."""
     import shutil
     import subprocess
 
@@ -646,15 +662,20 @@ def test_a_failed_build_leaves_a_competing_builds_store_alone(run, tmp_path, mon
     copy = tmp_path / "run"
     shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
     real = subprocess.run
+    second: list = []
 
-    def competitor_finishes_first(argv, *args, **kwargs):
-        if argv[1:2] == ["clone"]:
-            (copy / "rca").mkdir()
-            (copy / "rca" / "theirs").write_text("complete")
+    def second_build_during_clone(argv, *args, **kwargs):
+        if argv[1:2] == ["clone"] and not second:
+            second.append("started")  # before the call, so a build that is not refused
+            try:  # cannot start a third one from its own clone
+                build(copy)
+                second[0] = "not refused"
+            except RcaError as exc:
+                second[0] = exc
         return real(argv, *args, **kwargs)
 
-    monkeypatch.setattr(rca_module.subprocess, "run", competitor_finishes_first)
-    with pytest.raises(RcaError, match="could not be written"):
-        build(copy)
-    assert (copy / "rca" / "theirs").read_text() == "complete"
+    monkeypatch.setattr(rca_module.subprocess, "run", second_build_during_clone)
+    first = build(copy)
+    assert isinstance(second[0], RcaError) and "exists" in str(second[0])
+    assert first == copy / "rca" and counts(copy / "rca")["Run"] == 4
     assert not list(copy.glob(".rca-*"))
