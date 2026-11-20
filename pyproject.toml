@@ -16,6 +16,7 @@ dependencies = [
     "kiwipiepy-model==0.24.0",
     "httpx>=0.28,<0.29",
     "langfuse==5.2.0",
+    "agent-tracegraph==0.10.0",
 ]
 
 [dependency-groups]

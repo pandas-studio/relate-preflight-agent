@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Build a root-cause-analysis store from a replay's work directory and print its queries:
+# the run's causal trace (tracegraph) next to its policy graph, in <workdir>/rca.
+#   scripts/rca <workdir>      (the directory given to scripts/replay --workdir)
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "$REPO/.venv/bin/python" -I -m preflight.rca "$@"
