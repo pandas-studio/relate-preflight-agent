@@ -35,6 +35,8 @@ from demo.agent import Guarded, build_graph
 from demo.replay import (
     ReplayMismatch,
     ScriptedModel,
+    error_history,
+    expected_errors,
     expected_gate_log,
     expected_rows,
     load_replay,
@@ -139,6 +141,16 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
                     f"{thread.id}: reopened gate_log == script",
                     values["gate_log"],
                     expected_gate_log(thread),
+                )
+                config = {"configurable": {"thread_id": thread.id}}
+                history = [
+                    t.checkpoint["channel_values"].get("error")
+                    for t in reversed(list(saver.list(config)))
+                ]
+                report.expect(
+                    f"{thread.id}: error channel set once per failed turn, cleared after",
+                    error_history(history),
+                    {"set": expected_errors(thread), "held": 0, "last": None},
                 )
         report.expect("tokens issued", len(tokens) > 0, True)
         files = [db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")]

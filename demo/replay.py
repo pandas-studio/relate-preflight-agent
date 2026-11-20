@@ -370,6 +370,46 @@ def expected_gate_log(thread: Thread) -> list[dict]:
     return rows
 
 
+def expected_errors(thread: Thread) -> list[str]:
+    """The ``error`` values the script implies, one per guarded turn that did not succeed.
+
+    A multi-call turn is ``MULTI_CALL``; a single guarded call is ``<code> <name>`` unless
+    its body's code is ``ALLOW``. Read tools never reach the guarded node and set nothing.
+    """
+    contents = {r["tool_call_id"]: r["content"] for s in thread.steps for r in s.expect}
+    errors = []
+    for step in thread.steps:
+        calls = [*step.ai.tool_calls, *step.ai.invalid_tool_calls]
+        if len(calls) > 1:
+            errors.append("MULTI_CALL")
+            continue
+        if not calls:
+            continue
+        call = calls[0]
+        if not step.ai.invalid_tool_calls and call["name"] in READ_TOOLS:
+            continue
+        code = contents[call["id"]]["code"]
+        if code != "ALLOW":
+            errors.append(f"{code} {call['name']}")
+    return errors
+
+
+def error_history(values: list[Any]) -> dict:
+    """The ``error`` channel over a thread's checkpoints, oldest first.
+
+    ``set`` lists the values where the channel becomes truthy (what a trace reader
+    records as a failure), ``held`` counts checkpoints where it stays truthy from the one
+    before (each failure should last exactly one checkpoint), and ``last`` is the final
+    value (cleared, so a later turn starts clean).
+    """
+    truthy = [bool(v) for v in values]
+    return {
+        "set": [v for i, v in enumerate(values) if v and not (i and truthy[i - 1])],
+        "held": sum(1 for i in range(1, len(values)) if truthy[i] and truthy[i - 1]),
+        "last": values[-1] if values else None,
+    }
+
+
 def stored_rows(messages: list[BaseMessage], instance_id: str) -> list[dict]:
     rows = []
     for m in messages:

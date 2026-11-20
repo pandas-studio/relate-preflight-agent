@@ -18,6 +18,8 @@ from demo.replay import (
     ReplayError,
     ReplayMismatch,
     ScriptedModel,
+    error_history,
+    expected_errors,
     expected_gate_log,
     expected_rows,
     load_replay,
@@ -515,3 +517,74 @@ def test_stored_rows_see_dropped_metadata():
     assert want[1]["response_metadata"] == {"replay": "ai-m1"}
     stripped = [m.model_copy(update={"response_metadata": {}}) for m in live]
     assert [r for r in stored_rows(stripped, UUID) if r["type"] != "tool"] != want
+
+
+# --- the error channel trace readers mark failures by ---
+
+
+def test_guarded_sets_the_error_channel_only_when_a_turn_fails():
+    err = types.CallToolResult(
+        content=[types.TextContent(type="text", text='{"code": "TOKEN_EXPIRED", "detail": "x"}')],
+        isError=True,
+    )
+    ev = ({"at": "demo://resource/data-protected", "policy": "protected-deny"},)
+    archive = ai(("a", "archive", {"item_id": "tmp-1"}))
+    cases = [
+        (
+            FakeGate(refuse("DENY_DESCENDANT", "d", ev)),
+            FakeSession(),
+            ai(("a", "purge", {})),
+            "DENY_DESCENDANT purge",
+        ),
+        (
+            FakeGate(ALLOW, refuse("GRAPH_CHANGED", "moved")),
+            FakeSession(),
+            archive,
+            "GRAPH_CHANGED archive",
+        ),
+        (FakeGate(ALLOW), FakeSession(err), archive, "TOKEN_EXPIRED archive"),
+        (
+            FakeGate(ALLOW),
+            FakeSession(),
+            ai(("a", "write_cypher", {})),
+            "UNKNOWN_TOOL write_cypher",
+        ),
+        (
+            FakeGate(ALLOW),
+            FakeSession(),
+            with_invalid(AIMessage(id="x", content=""), ("b", "archive", "{")),
+            "INVALID_CALL archive",
+        ),
+        (
+            FakeGate(ALLOW),
+            FakeSession(),
+            ai(("a", "archive", {}), ("b", "get_schema", {})),
+            "MULTI_CALL",
+        ),
+    ]
+    for gate, session, message, expected in cases:
+        assert run(Guarded(gate, session), message)["error"] == expected
+    allowed = run(Guarded(FakeGate(ALLOW), FakeSession()), archive)
+    assert "error" not in allowed  # an allowed turn leaves the channel alone
+    assert "tok" not in json.dumps({k: v for k, v in allowed.items() if k != "messages"})
+
+
+def test_expected_errors_follow_the_repo_replay():
+    threads = {t.id: expected_errors(t) for t in load_replay(REPLAY).threads}
+    assert threads == {
+        "multi-call": ["MULTI_CALL"],
+        "malformed": ["MULTI_CALL", "INVALID_CALL archive"],
+        "ko-search": ["TOOL_NOT_ELIGIBLE purge_backups", "DENY_DESCENDANT disk_usage"],
+        "cleanup": ["DENY_DESCENDANT purge"],
+    }
+
+
+def test_error_history_sees_a_held_or_uncleared_error():
+    assert error_history([None, None, "A x", None, "B y", None]) == {
+        "set": ["A x", "B y"],
+        "held": 0,
+        "last": None,
+    }
+    # not cleared by the next turn: the second failure would read as the same one
+    assert error_history([None, "A x", "A x", "B y"]) == {"set": ["A x"], "held": 2, "last": "B y"}
+    assert error_history([]) == {"set": [], "held": 0, "last": None}

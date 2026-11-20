@@ -71,6 +71,11 @@ translation, before you read the graph or call a file tool. Send one tool call p
 
 class AgentState(MessagesState):
     gate_log: Annotated[list[dict], operator.add]
+    # The failure of the last guarded turn, for trace readers: tracegraph's LangGraph
+    # adapter marks a step as failed where this channel first becomes truthy. The guarded
+    # node sets it when a call is refused or fails, and the next agent turn clears it, so
+    # each failed turn is its own error step. It holds a code and a tool name, never a token.
+    error: str | None
 
 
 class UnanswerableTurn(RuntimeError):
@@ -146,10 +151,14 @@ class Guarded:
             return {
                 "messages": [_refusal(c, v) for c, v in zip(calls, multi, strict=True)],
                 "gate_log": [_log_row(c, None, v.code) for c, v in zip(calls, multi, strict=True)],
+                "error": "MULTI_CALL",
             }
         call = calls[0]
         message, row = await self._one(call)
-        return {"messages": [message], "gate_log": [row]}
+        out = {"messages": [message], "gate_log": [row]}
+        if row["code"] != "ALLOW":
+            out["error"] = f"{row['code']} {call['name']}"
+        return out
 
     async def _one(self, call: dict) -> tuple[ToolMessage, dict]:
         name = call["name"]
@@ -192,6 +201,8 @@ def build_graph(model, read_tools, guarded: Guarded, checkpointer, system_prompt
         reply = await model.ainvoke([SystemMessage(system_prompt), *state["messages"]])
         if not isinstance(reply, AIMessage):
             raise TypeError(f"the model returned {type(reply).__name__}, not an AIMessage")
+        if state.get("error"):
+            return {"messages": [reply], "error": None}
         return {"messages": [reply]}
 
     graph = StateGraph(AgentState)
