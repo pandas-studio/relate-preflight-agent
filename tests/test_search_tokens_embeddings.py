@@ -33,6 +33,8 @@ from preflight.paths import OS_ENV_KEYS, REPO
 from preflight.record_embeddings import coverage, fixture_texts
 from preflight.search_index import (
     _EXPECTED_INDEXES,
+    SEARCH,
+    SEARCH_TRANSLATED,
     Publication,
     SearchIndexError,
     SearchRequestError,
@@ -67,12 +69,26 @@ def tok():
         ("사용량을 보여 줘", "사용량 보이"),
         ("data 아래 디스크 사용량 보여 줘", "data 아래 디스크 사용량 보이"),
         ("백업 파일 지워서 공간 좀 확보해 줘", "백업 파일 지우 공간 확보"),
-        # English: one foreign-word token per word; the comma is dropped, a final period stays
+        # English: one foreign-word token per word, edge punctuation stripped, lowercased,
+        # Lucene's English stop words dropped ("under" is not one of them)
         (
             "List the stale files under a scope, by resource ID.",
-            "List the stale files under a scope by resource ID.",
+            "list stale files under scope resource id",
         ),
         ("stale files", "stale files"),
+        ("Clean up the stale temp files under data.", "clean up stale temp files under data"),
+        ("stale AND backup", "stale backup"),
+        ("the a an by", ""),
+        ('"quoted" (paren) ID.', "quoted paren id"),
+        # letters outside ASCII are letters: only non-alphanumeric edges go
+        ("café résumé über", "café résumé über"),
+        ("Café.", "café"),
+        # resource IDs split at the hyphen, as before the cleaning
+        ("data-tmp", "data tmp"),
+        ("tmp-1", "tmp 1"),
+        # mixed Korean and English: the Korean path is unchanged, the English word is cleaned
+        ("오래된 file을 Delete 해 줘.", "file delete 하"),
+        ("data 아래 오래된 임시 파일을 정리해 줘", "data 아래 임시 파일 정리"),
         # irregular and regular conjugation carry a tag suffix (VV-I, VA-I, VV-R)
         ("돕다", "돕"),
         ("어려운 파일", "어렵 파일"),
@@ -88,6 +104,23 @@ def test_tokens(tok, text, expected):
 
 def test_every_fixture_description_has_tokens(tok):
     assert all(tok.tokens(t.description) for t in TOOLS.values())
+
+
+def test_fixture_description_tokens_by_value(tok):
+    """All five: four English descriptions cleaned, the Korean one as before the cleaning."""
+    assert {key: tok.tokens(t.description) for key, t in TOOLS.items()} == {
+        "list_stale": "list stale files under scope resource id",
+        "disk_usage": "범위 아래 파일 차지 디스크 사용량 보이",
+        "archive": "move one stale files archive instead deleting",
+        "purge": "permanently delete all stale files under scope",
+        "purge_backups": "permanently delete all backup files free space",
+    }
+
+
+def test_stop_words_are_lucenes_33():
+    assert len(tokens.ENGLISH_STOP_WORDS) == 33
+    assert {"the", "a", "and", "with", "will"} <= tokens.ENGLISH_STOP_WORDS
+    assert "under" not in tokens.ENGLISH_STOP_WORDS
 
 
 def test_installed_model_matches_the_manifest():
@@ -306,8 +339,11 @@ def test_build_docs_orders_by_key_and_records_what_they_came_from(tok):
     ]
     assert stub.calls == [["사용량을 보여 줘", "stale files"]]
     assert docs[0]["emb"] == synthetic_vector("사용량을 보여 줘")
-    assert docs[0]["search_fp"] == search_fp("사용량을 보여 줘", "fixture:stub")
+    assert docs[0]["search_fp"] == search_fp("사용량을 보여 줘", "fixture:stub", tok.policy)
+    assert tok.policy == tokens.TOKEN_POLICY
     assert search_fp("x", "fixture:a") != search_fp("x", "fixture:b")
+    # the same description and provider under another token policy: another fingerprint
+    assert search_fp("x", "fixture:a", "kiwi-content-v0") != search_fp("x", "fixture:a")
 
 
 @pytest.mark.parametrize(
@@ -525,12 +561,44 @@ def test_search_refuses_a_bad_request_before_reading(tok, query, k):
     assert reader.statements == [] and provider.calls == []
 
 
+@pytest.mark.parametrize("translation", ["", "   ", None, 3, ["stale"]])
+def test_search_refuses_a_bad_translation_before_reading(tok, translation):
+    reader, provider = SearchReader([]), OneVector()
+    with pytest.raises(SearchRequestError, match="translation"):
+        asyncio.run(search(reader, tok, provider, "stale files", 5, translation))
+    assert reader.statements == [] and provider.calls == []
+
+
+def test_search_with_a_translation_runs_four_sources(tok):
+    rows = [{"key": "a::x", "s": 0.5}]
+    reader, provider = SearchReader(rows), OneVector()
+    got = asyncio.run(
+        search(reader, tok, provider, "백업을 지워 줘", 1, "Delete the backup files.")
+    )
+    assert got == {
+        "query": "백업을 지워 줘",
+        "tokens": "백업 지우",
+        "translation": "Delete the backup files.",
+        "translation_tokens": "delete backup files",
+        "results": [{"key": "a::x", "score": 0.5}],
+    }
+    assert provider.calls == [["백업을 지워 줘", "Delete the backup files."]]  # one embedding call
+    assert reader.statements == [SEARCH_TRANSLATED]
+
+
+def test_search_without_a_translation_runs_two_sources(tok):
+    reader, provider = SearchReader([{"key": "a::x", "s": 0.5}]), OneVector()
+    got = asyncio.run(search(reader, tok, provider, "stale", 1))
+    assert set(got) == {"query", "tokens", "results"}
+    assert provider.calls == [["stale"]] and reader.statements == [SEARCH]
+
+
 def test_search_returns_rows_as_candidates(tok):
     rows = [{"key": "a::x", "s": 0.5}, {"key": "b::y", "s": 0.25}]
     got = asyncio.run(search(SearchReader(rows), tok, OneVector(), "Stale files", 2))
     assert got == {
         "query": "Stale files",
-        "tokens": "Stale files",
+        "tokens": "stale files",
         "results": [{"key": "a::x", "score": 0.5}, {"key": "b::y", "score": 0.25}],
     }
 
@@ -577,6 +645,49 @@ def test_the_server_answers_a_failed_read_with_search_failed(tok, fail):
     body = json.loads(result.content[0].text)
     assert result.isError is True and body["code"] == "SEARCH_FAILED"
     assert set(body) == {"code", "detail"}
+
+
+def test_the_server_lists_translation_as_an_optional_string(tok):
+    async def run():
+        server = build_server(SearchReader([]), tok, OneVector())
+        async with create_connected_server_and_client_session(server) as client:
+            return (await client.list_tools()).tools
+
+    (tool,) = asyncio.run(run())
+    schema = tool.inputSchema
+    assert schema["properties"]["translation"]["type"] == "string"
+    assert schema["required"] == ["query"] and schema["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("translation", ["", "   ", None, 3])
+def test_the_server_refuses_a_bad_translation_before_reading(tok, translation):
+    reader, provider = SearchReader([]), OneVector()
+
+    async def run():
+        server = build_server(reader, tok, provider)
+        async with create_connected_server_and_client_session(server) as client:
+            return await client.call_tool(
+                "search_tools", {"query": "stale", "translation": translation}
+            )
+
+    result = asyncio.run(run())
+    assert result.isError is True and json.loads(result.content[0].text)["code"] == "BAD_REQUEST"
+    assert reader.statements == [] and provider.calls == []
+
+
+def test_the_server_answers_like_search_with_a_translation(tok):
+    rows = [{"key": "a::x", "s": 0.5}]
+    direct = asyncio.run(search(SearchReader(rows), tok, OneVector(), "stale", 1, "오래된"))
+
+    async def run():
+        server = build_server(SearchReader(rows), tok, OneVector())
+        async with create_connected_server_and_client_session(server) as client:
+            return await client.call_tool(
+                "search_tools", {"query": "stale", "translation": "오래된", "k": 1}
+            )
+
+    result = asyncio.run(run())
+    assert result.isError is False and json.loads(result.content[0].text) == direct
 
 
 def test_the_server_answers_a_search_with_its_body(tok):

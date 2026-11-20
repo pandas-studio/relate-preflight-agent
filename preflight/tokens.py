@@ -8,7 +8,14 @@ hanja as kiwi tags them. Particles, endings, affixes, auxiliary verbs, adverbs
 and punctuation are dropped, since one of them in a query ("을", "어") would
 match nearly every document.
 
-English passes through as kiwi's foreign-word tokens, one per word.
+English comes out of kiwi as foreign-word (``SL``) tokens, one per word,
+with any punctuation glued to a word's edge (``scope.``). Those tokens alone
+are cleaned (``TOKEN_POLICY``): characters that are neither letters nor digits
+(``str.isalnum``, so ``café`` keeps its ``é``) are stripped from both ends, the
+rest is lowercased, and Lucene's 33 English stop words are dropped. Korean
+morphemes, numbers and hanja are kept as kiwi gives them. Documents and
+queries go through the same tokens, and the policy name is part of each
+document's ``search_fp``.
 
 The model is pinned twice: the package versions in pyproject.toml and a SHA-256
 manifest of the model files, checked every time a tokenizer is built, so a
@@ -41,6 +48,18 @@ MODEL_MANIFEST = {
 # and regular conjugation with a suffix (돕다 -> 돕/VV-I, 어려운 -> 어렵/VA-I).
 CONTENT_TAGS = frozenset({"NNG", "NNP", "NR", "VV", "VA", "XR", "SL", "SH", "SN"})
 
+# The cleaning applied to foreign-word (SL) tokens; bump the version whenever
+# tokens() changes what it returns for the same text.
+TOKEN_POLICY = "kiwi-content+sl-clean-v1"
+
+# Lucene's EnglishAnalyzer.ENGLISH_STOP_WORDS_SET (org.apache.lucene.analysis.en),
+# copied as a fixed list: the full-text index uses Relate's standard-no-stop-words
+# analyzer, so the tokens themselves leave these words out.
+ENGLISH_STOP_WORDS = frozenset(
+    "a an and are as at be but by for if in into is it no not of on or such that the their "
+    "then there these they this to was will with".split()
+)
+
 
 class TokenizerError(RuntimeError):
     pass
@@ -64,8 +83,21 @@ def check_model(root: Path, manifest: dict[str, str] = MODEL_MANIFEST) -> None:
             raise TokenizerError(f"kiwi model file {name} is not the pinned one")
 
 
+def clean_foreign(form: str) -> str:
+    """An SL token's form: no non-alphanumeric edge characters, lowercase; "" for a stop word."""
+    start, end = 0, len(form)
+    while start < end and not form[start].isalnum():
+        start += 1
+    while end > start and not form[end - 1].isalnum():
+        end -= 1
+    word = form[start:end].lower()
+    return "" if word in ENGLISH_STOP_WORDS else word
+
+
 class Tokenizer:
     """Content-morpheme tokens joined by single spaces."""
+
+    policy = TOKEN_POLICY
 
     def __init__(self, root: Path | None = None):
         import kiwipiepy
@@ -83,6 +115,12 @@ class Tokenizer:
     def tokens(self, text: str) -> str:
         if not isinstance(text, str):
             raise TokenizerError(f"expected text, got {type(text).__name__}")
-        return " ".join(
-            t.form for t in self._kiwi.tokenize(text) if t.tag.split("-")[0] in CONTENT_TAGS
-        )
+        out = []
+        for t in self._kiwi.tokenize(text):
+            tag = t.tag.split("-")[0]
+            if tag not in CONTENT_TAGS:
+                continue
+            form = clean_foreign(t.form) if tag == "SL" else t.form
+            if form:
+                out.append(form)
+        return " ".join(out)

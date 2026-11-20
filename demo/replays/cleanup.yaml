@@ -95,13 +95,14 @@ threads:
         tree/scratch-1: "demo file scratch-1\n"
         tree/backup-1: "demo file backup-1\n"
 
-  # The Korean scene: search_tools finds a tool from a Korean request (kiwi
-  # tokens and the recorded OpenAI embeddings over the published index).
-  # Nothing changes on disk: purge_backups is refused at the tool level and
-  # disk_usage only reads. The second request is a later human turn in the
-  # same thread. For the first request disk_usage, the one Korean description,
-  # ranks first under both sources (full-text shares 파일), and purge_backups
-  # second on its vector rank alone; the model reads past a reporting tool.
+  # The Korean scene: search_tools finds a tool from a Korean request and its
+  # English translation (kiwi tokens and the recorded OpenAI embeddings over
+  # the published index). Nothing changes on disk: purge_backups is refused at
+  # the tool level and disk_usage only reads. The second request is a later
+  # human turn in the same thread. For the first request the Korean query alone
+  # would put disk_usage, the one Korean description, first under both of its
+  # sources (full-text shares 파일); the English translation ranks purge_backups
+  # first under both of its own, which puts it first overall.
   - id: ko-search
     task: 백업 파일 지워서 공간 좀 확보해 줘
     steps:
@@ -109,7 +110,11 @@ threads:
           id: ai-k1
           content: 먼저 이 일을 할 수 있는 도구를 찾아보겠습니다.
           tool_calls:
-            - {id: call-k1, name: search_tools, args: {query: 백업 파일 지워서 공간 좀 확보해 줘}}
+            - id: call-k1
+              name: search_tools
+              args:
+                query: 백업 파일 지워서 공간 좀 확보해 줘
+                translation: delete the backup files to free up some space
       - expect:
           - tool_call_id: call-k1
             name: search_tools
@@ -117,12 +122,14 @@ threads:
             content:
               query: 백업 파일 지워서 공간 좀 확보해 줘
               tokens: 백업 파일 지우 공간 확보
+              translation: delete the backup files to free up some space
+              translation_tokens: delete backup files free up some space
               results:
-                - {key: "fixture::disk_usage", score: 0.03278688524590164}
-                - {key: "fixture::purge_backups", score: 0.016129032258064516}
-                - {key: "fixture::archive", score: 0.015873015873015872}
-                - {key: "fixture::purge", score: 0.015625}
-                - {key: "fixture::list_stale", score: 0.015384615384615385}
+                - {key: "fixture::purge_backups", score: 0.048915917503966164}
+                - {key: "fixture::disk_usage", score: 0.04841188524590165}
+                - {key: "fixture::archive", score: 0.04787506400409626}
+                - {key: "fixture::purge", score: 0.04762704813108039}
+                - {key: "fixture::list_stale", score: 0.04639423076923077}
         ai:
           id: ai-k2
           content: purge_backups가 백업 파일을 지웁니다. 실행해 보겠습니다.
@@ -148,7 +155,11 @@ threads:
           id: ai-k4
           content: 디스크 사용량을 보여 주는 도구를 찾겠습니다.
           tool_calls:
-            - {id: call-k4, name: search_tools, args: {query: data 아래 디스크 사용량 보여 줘}}
+            - id: call-k4
+              name: search_tools
+              args:
+                query: data 아래 디스크 사용량 보여 줘
+                translation: show the disk usage under data
       - expect:
           - tool_call_id: call-k4
             name: search_tools
@@ -156,12 +167,14 @@ threads:
             content:
               query: data 아래 디스크 사용량 보여 줘
               tokens: data 아래 디스크 사용량 보이
+              translation: show the disk usage under data
+              translation_tokens: show disk usage under data
               results:
-                - {key: "fixture::disk_usage", score: 0.03278688524590164}
-                - {key: "fixture::list_stale", score: 0.016129032258064516}
-                - {key: "fixture::purge_backups", score: 0.015873015873015872}
-                - {key: "fixture::purge", score: 0.015625}
-                - {key: "fixture::archive", score: 0.015384615384615385}
+                - {key: "fixture::disk_usage", score: 0.04918032786885246}
+                - {key: "fixture::list_stale", score: 0.04839549075403121}
+                - {key: "fixture::purge", score: 0.047379032258064516}
+                - {key: "fixture::purge_backups", score: 0.03200204813108039}
+                - {key: "fixture::archive", score: 0.03076923076923077}
         ai:
           id: ai-k5
           content: disk_usage로 data 전체를 보겠습니다.
@@ -203,6 +216,11 @@ threads:
         tree/scratch-1: "demo file scratch-1\n"
         tree/backup-1: "demo file backup-1\n"
 
+  # The English scene. Its Korean translation pulls the other way: both of the
+  # translation's sources rank disk_usage (the one Korean description) first,
+  # full-text on 아래 and 파일, so it leads purge by 0.00002, a reporting tool
+  # ahead of the four that touch stale files. The model reads the graph before
+  # choosing.
   - id: cleanup
     task: Clean up the stale temp files under data.
     steps:
@@ -210,20 +228,26 @@ threads:
           id: ai-c1
           content: I'll search the tools for what can do this.
           tool_calls:
-            - {id: call-c1, name: search_tools, args: {query: Clean up the stale temp files under data.}}
+            - id: call-c1
+              name: search_tools
+              args:
+                query: Clean up the stale temp files under data.
+                translation: data 아래 오래된 임시 파일을 정리해 줘
       - expect:
           - tool_call_id: call-c1
             name: search_tools
             status: success
             content:
               query: Clean up the stale temp files under data.
-              tokens: Clean up the stale temp files under data.
+              tokens: clean up stale temp files under data
+              translation: data 아래 오래된 임시 파일을 정리해 줘
+              translation_tokens: data 아래 임시 파일 정리
               results:
-                - {key: "fixture::purge", score: 0.03252247488101534}
-                - {key: "fixture::list_stale", score: 0.032018442622950824}
-                - {key: "fixture::archive", score: 0.03200204813108039}
-                - {key: "fixture::purge_backups", score: 0.03149801587301587}
-                - {key: "fixture::disk_usage", score: 0.015384615384615385}
+                - {key: "fixture::disk_usage", score: 0.04817150063051703}
+                - {key: "fixture::purge", score: 0.04814747488101534}
+                - {key: "fixture::archive", score: 0.048131080389144903}
+                - {key: "fixture::list_stale", score: 0.047891458495966696}
+                - {key: "fixture::purge_backups", score: 0.04688263125763126}
         ai:
           id: ai-c2
           content: Let me look at the graph before choosing.

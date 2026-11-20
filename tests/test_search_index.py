@@ -53,6 +53,7 @@ CASES = yaml.safe_load((REPO / "tests" / "oracle" / "search.yaml").read_text("ut
 PROVIDER = FixtureProvider(REPO / "fixtures" / "embeddings.json")
 KEYS = tuple(sorted(t.key for t in TOOLS.values()))
 ENGLISH, KOREAN = CASES["embedded"]["english"], CASES["embedded"]["korean"]
+KOREAN_TRANSLATION = CASES["embedded"]["korean_translation"]
 GUARD = "MATCH (st:SearchIndexState) WHERE st.provider_id = $p WITH st MATCH (d:SearchDoc) "
 
 
@@ -301,7 +302,10 @@ class SameVector:
 
 
 def test_search_lowercases_full_text_operators(published, tokenizer):
-    """Measured: uppercase AND is an operator ('stale AND backup' matches nothing alone)."""
+    """Measured: uppercase AND is an operator ('stale AND backup' matches nothing alone).
+
+    The tokens drop it (a stop word), and search lowercases what reaches full-text anyway.
+    """
     store, pub = published
 
     async def body():
@@ -314,7 +318,7 @@ def test_search_lowercases_full_text_operators(published, tokenizer):
 
     plain, upper, raw = asyncio.run(body())
     assert raw == []  # the operator, when sent as typed
-    assert upper["tokens"] == "stale AND backup"
+    assert upper["tokens"] == "stale backup"
     assert upper["results"] == plain["results"] and len(plain["results"]) == 5
 
 
@@ -331,6 +335,107 @@ def test_search_with_another_provider_finds_nothing_and_says_why(published, toke
     assert got["diagnosis"] == (
         f"the index was published with provider ['{pub.provider_id}'], not fixture:{'0' * 64}"
     )
+
+
+async def _source_keys(r, provider_id, *, q=None, t=None, k=5):
+    """One source alone, LIMIT k: the vector source for ``q``, else the full-text one for ``t``."""
+    source = (
+        f"VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k"
+        if q is not None
+        else f"FULLTEXT INDEX {TEXT_INDEX} FOR $t LIMIT $k"
+    )
+    statement = (
+        GUARD + f"SEARCH d IN ({source}) SCORE AS s RETURN d.key AS key, s "
+        "ORDER BY s DESC, key LIMIT $k"
+    )
+    rows = await _read(r, statement, {"p": provider_id, "q": q, "t": t, "k": k})
+    assert not isinstance(rows, str), rows
+    return [row["key"] for row in rows]
+
+
+def _wrrf(*rankings):
+    """Relate's WRRF with weight 1 and constant 60 (spike g): sum of 1 / (60 + rank)."""
+    score = {}
+    for keys in rankings:
+        for rank, key in enumerate(keys, start=1):
+            score[key] = score.get(key, 0.0) + 1 / (60 + rank)
+    return score
+
+
+def test_translated_search_scores_are_the_four_source_wrrf(published, tokenizer):
+    """The four-source statement against each source read alone and fused by the formula.
+
+    Compared by value with a relative tolerance of 1e-12: Relate sums the four terms
+    in its own order, and one score of this case differed from Python's in the last
+    bit when measured (0.04841188524590165 against ...164).
+    """
+    store, pub = published
+    q, t = KOREAN, KOREAN_TRANSLATION
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            found = await search(r, tokenizer, PROVIDER, q, 5, t)
+            q_vec, t_vec = PROVIDER.embed([q, t])
+            sources = [
+                await _source_keys(r, pub.provider_id, q=q_vec),
+                await _source_keys(r, pub.provider_id, q=t_vec),
+                await _source_keys(r, pub.provider_id, t=tokenizer.tokens(q).lower()),
+                await _source_keys(r, pub.provider_id, t=tokenizer.tokens(t).lower()),
+            ]
+        return found, sources
+
+    found, sources = asyncio.run(body())
+    want = _wrrf(*sources)
+    assert found["translation"] == t
+    assert found["translation_tokens"] == "delete backup files free up some space"
+    assert [r["key"] for r in found["results"]] == sorted(want, key=lambda k: (-want[k], k))[:5]
+    for row in found["results"]:
+        assert row["score"] == pytest.approx(want[row["key"]], rel=1e-12, abs=0)
+    assert found["results"][0]["key"] == "fixture::purge_backups"
+    assert [r["key"] for r in found["results"]] != [
+        r["key"] for r in asyncio.run(_untranslated(store, pub, tokenizer, q))["results"]
+    ]
+
+
+async def _untranslated(store, pub, tokenizer, q):
+    async with store.reader() as r:
+        await wait_visible(r, pub)
+        return await search(r, tokenizer, PROVIDER, q, 5)
+
+
+def test_a_translation_with_no_tokens_still_searches(published, tokenizer):
+    """Its full-text source contributes nothing; the other three rank as usual."""
+    store, pub = published
+    provider = SameVector()
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            found = await search(r, tokenizer, provider, ENGLISH, 5, "!!!")
+            vec = await _source_keys(r, pub.provider_id, q=provider.vector)
+            text = await _source_keys(r, pub.provider_id, t=tokenizer.tokens(ENGLISH))
+        return found, vec, text
+
+    found, vec, text = asyncio.run(body())
+    assert found["translation_tokens"] == ""
+    want = _wrrf(vec, vec, text)  # the same vector twice, the query's tokens once
+    assert [r["key"] for r in found["results"]] == sorted(want, key=lambda k: (-want[k], k))[:5]
+    for row in found["results"]:
+        assert row["score"] == pytest.approx(want[row["key"]], rel=1e-12, abs=0)
+
+
+@pytest.mark.parametrize("k", [1, 20])
+def test_translated_search_honours_k(published, tokenizer, k):
+    store, pub = published
+
+    async def body():
+        async with store.reader() as r:
+            await wait_visible(r, pub)
+            return await search(r, tokenizer, PROVIDER, KOREAN, k, KOREAN_TRANSLATION)
+
+    got = asyncio.run(body())
+    assert len(got["results"]) == min(k, len(KEYS))
 
 
 @asynccontextmanager
@@ -358,6 +463,9 @@ def test_search_tools_server_answers_like_search(published, tokenizer):
         async with _search_server(store, ProviderSpec("fixture")) as s:
             listed = await s.list_tools()
             served = await s.call_tool("search_tools", {"query": KOREAN, "k": 3})
+            translated = await s.call_tool(
+                "search_tools", {"query": KOREAN, "translation": KOREAN_TRANSLATION, "k": 3}
+            )
             refused = [
                 await s.call_tool("search_tools", args)
                 for args in (
@@ -366,18 +474,24 @@ def test_search_tools_server_answers_like_search(published, tokenizer):
                     {"query": "stale files", "k": 21},
                     {"query": "stale files", "k": True},
                     {"query": "stale files", "limit": 3},
+                    {"query": "stale files", "translation": ""},
+                    {"query": "stale files", "translation": None},
                 )
             ]
             unknown = await s.call_tool("search_tools", {"query": "a text nobody recorded"})
-        return direct, listed, served, refused, unknown
+        async with store.reader() as r:
+            direct_t = await search(r, tokenizer, PROVIDER, KOREAN, 3, KOREAN_TRANSLATION)
+        return direct, listed, served, refused, unknown, translated, direct_t
 
-    direct, listed, served, refused, unknown = asyncio.run(body())
+    direct, listed, served, refused, unknown, translated, direct_t = asyncio.run(body())
     assert [t.name for t in listed.tools] == ["search_tools"]
     assert listed.tools[0].annotations.readOnlyHint is True
     assert not served.isError and _body(served) == direct
     assert [r["key"] for r in direct["results"]][0] == "fixture::disk_usage"
     assert direct["tokens"] == "백업 파일 지우 공간 확보" and len(direct["results"]) == 3
-    assert [(r.isError, _body(r)["code"]) for r in refused] == [(True, "BAD_REQUEST")] * 5
+    assert [(r.isError, _body(r)["code"]) for r in refused] == [(True, "BAD_REQUEST")] * 7
+    assert not translated.isError and _body(translated) == direct_t
+    assert "translation" in listed.tools[0].inputSchema["properties"]
     assert unknown.isError and _body(unknown)["code"] == "EMBEDDING_FAILED"
 
 

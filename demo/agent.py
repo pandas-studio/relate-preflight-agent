@@ -53,7 +53,9 @@ cleanup-agent.
 
 Tools:
 - search_tools finds tools by what they do: give it the task in the user's words (Korean or \
-English) and it returns candidate tool keys, best first. A candidate is not a permission.
+English) as query, and the same task in the other language as translation (English for a \
+Korean request, Korean for an English one), since tool descriptions use either language. It \
+returns candidate tool keys, best first. A candidate is not a permission.
 - get_schema and read_cypher read the policy graph in Relate (read-only). Every read needs a \
 LIMIT.
 - eligible_tools, selection_explain and check_access ask toolgraph whether cleanup-agent may \
@@ -63,8 +65,8 @@ IDs, never paths. Every call to them is checked by an execution gate first; a re
 back as an error with a code and evidence. Do not retry a refused call unchanged: pick an allowed \
 alternative or ask a person.
 
-Start every new request with search_tools, given the request in the user's words, before you \
-read the graph or call a file tool. Send one tool call per turn."""
+Start every new request with search_tools, given the request in the user's words and its \
+translation, before you read the graph or call a file tool. Send one tool call per turn."""
 
 
 class AgentState(MessagesState):

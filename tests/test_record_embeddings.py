@@ -46,6 +46,9 @@ def test_fixture_texts_are_unique_sorted_and_cover_every_source():
     assert {t.description for t in TOOLS.values()} <= set(texts)
     assert set(rec.replay_queries()) <= set(texts)
     assert "stale files" in texts and "show disk usage under a scope" in texts
+    # recall translations and the replay's translation arguments are embedded too
+    assert "범위 아래 디스크 사용량을 보여 줘" in texts
+    assert "data 아래 오래된 임시 파일을 정리해 줘" in texts
 
 
 def test_replay_queries_reads_every_search_tools_call(tmp_path):
@@ -59,10 +62,10 @@ def test_replay_queries_reads_every_search_tools_call(tmp_path):
         "        ai: {id: b, content: y, tool_calls: [{id: d, name: purge, args: {}}]}\n"
         "      - expect: []\n"
         "        ai: {id: e, content: z, tool_calls: [{id: f, name: search_tools,"
-        " args: {query: q2}}]}\n",
+        " args: {query: q2, translation: t2}}]}\n",
         encoding="utf-8",
     )
-    assert rec.replay_queries(tmp_path) == ["q1", "q2"]
+    assert rec.replay_queries(tmp_path) == ["q1", "q2", "t2"]
 
 
 def test_replay_queries_walks_subdirectories_and_both_yaml_suffixes(tmp_path):

@@ -30,7 +30,11 @@ gate).
 ``search`` is what ``search_tools`` runs: one fixed statement, every value a
 parameter. The query's embedding goes to the vector source and its kiwi tokens,
 lowercased, to the full-text source; Relate fuses the two ranks (WRRF, weight 1,
-constant 60) and the outer ``ORDER BY s DESC, key`` breaks ties by key. The
+constant 60) and the outer ``ORDER BY s DESC, key`` breaks ties by key. With a
+``translation`` (the same request in the other language) the statement has four
+sources instead, the query's and the translation's embedding and tokens, fused
+the same way: a description in one language is then reachable from a request
+in the other by both meaning and words. The
 state row in the driving ``MATCH`` must carry the searching provider's id, so a
 graph with no publication, or one published with another provider, returns no
 row; ``search`` then reads the state once to say which. Measured on Relate
@@ -51,7 +55,7 @@ import time
 from dataclasses import dataclass
 
 from preflight.embeddings import DIMENSIONS
-from preflight.tokens import KIWI_VERSION, MODEL_VERSION
+from preflight.tokens import KIWI_VERSION, MODEL_VERSION, TOKEN_POLICY
 
 VECTOR_INDEX = "sd_vec"
 TEXT_INDEX = "sd_text"
@@ -109,10 +113,16 @@ _VISIBLE = {
 _PROBE_VECTOR = [1.0] + [0.0] * (DIMENSIONS - 1)
 
 MAX_K = 20
+_RANKED = " SCORE AS s RETURN d.key AS key, s ORDER BY s DESC, key LIMIT $k"
 SEARCH = (
     _GUARD + f"SEARCH d IN (COMBINE (VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k, "
-    f"FULLTEXT INDEX {TEXT_INDEX} FOR $t LIMIT $k) USING WRRF LIMIT $k) SCORE AS s "
-    "RETURN d.key AS key, s ORDER BY s DESC, key LIMIT $k"
+    f"FULLTEXT INDEX {TEXT_INDEX} FOR $t LIMIT $k) USING WRRF LIMIT $k)" + _RANKED
+)
+SEARCH_TRANSLATED = (
+    _GUARD + f"SEARCH d IN (COMBINE (VECTOR INDEX {VECTOR_INDEX} FOR $q LIMIT $k, "
+    f"VECTOR INDEX {VECTOR_INDEX} FOR $q2 LIMIT $k, "
+    f"FULLTEXT INDEX {TEXT_INDEX} FOR $t LIMIT $k, "
+    f"FULLTEXT INDEX {TEXT_INDEX} FOR $t2 LIMIT $k) USING WRRF LIMIT $k)" + _RANKED
 )
 _STATES = "MATCH (st:SearchIndexState) RETURN st.provider_id AS p ORDER BY p LIMIT 2"
 
@@ -125,6 +135,15 @@ class SearchRequestError(SearchIndexError):
     """A search request that is refused before anything is read."""
 
 
+class _Omitted:
+    def __repr__(self) -> str:
+        return "OMITTED"
+
+
+# No translation was given. Distinct from None: a translation sent as null is refused.
+OMITTED = _Omitted()
+
+
 @dataclass(frozen=True)
 class Publication:
     publish_id: str
@@ -132,9 +151,9 @@ class Publication:
     keys: tuple[str, ...]  # ascending
 
 
-def search_fp(description: str, provider_id: str) -> str:
+def search_fp(description: str, provider_id: str, policy: str = TOKEN_POLICY) -> str:
     """What a document's tokens and vector were made from."""
-    parts = [description, provider_id, KIWI_VERSION, MODEL_VERSION]
+    parts = [description, provider_id, KIWI_VERSION, MODEL_VERSION, policy]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -169,7 +188,7 @@ def build_docs(tools: list[tuple[str, str]], tokenizer, provider) -> list[dict]:
             "key": key,
             "tokens": tok,
             "emb": vector,
-            "search_fp": search_fp(description, provider.provider_id),
+            "search_fp": search_fp(description, provider.provider_id, tokenizer.policy),
         }
         for (key, description), tok, vector in zip(tools, tokens, vectors, strict=True)
     ]
@@ -277,31 +296,38 @@ async def wait_visible(reader, pub: Publication, timeout: float = 10.0, interval
     )
 
 
-def check_request(query, k) -> None:
+def check_request(query, k, translation=OMITTED) -> None:
     if not isinstance(query, str) or not query.strip():
         raise SearchRequestError("query must be a non-empty string")
+    if translation is not OMITTED and (not isinstance(translation, str) or not translation.strip()):
+        raise SearchRequestError("translation must be a non-empty string when given")
     if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_K:
         raise SearchRequestError(f"k must be an integer from 1 to {MAX_K}")
 
 
-async def search(reader, tokenizer, provider, query: str, k: int = 5) -> dict:
+async def search(reader, tokenizer, provider, query: str, k: int = 5, translation=OMITTED) -> dict:
     """The ranked candidates for ``query``: ``{query, tokens, results: [{key, score}]}``.
 
-    With no result, ``diagnosis`` says whether the graph has no publication or
-    one from another provider. Any failed read, the diagnostic one included and
-    whether the reader answers with an error or the call raises, raises
-    ``SearchIndexError``.
+    With a ``translation`` the body also has ``translation`` and
+    ``translation_tokens``, and the four-source statement runs; both texts are
+    embedded in one call. With no result, ``diagnosis`` says whether the graph
+    has no publication or one from another provider. Any failed read, the
+    diagnostic one included and whether the reader answers with an error or the
+    call raises, raises ``SearchIndexError``.
     """
-    check_request(query, k)
+    check_request(query, k, translation)
+    translated = translation is not OMITTED
     tokens = tokenizer.tokens(query)
-    vector = provider.embed([query])[0]
-    params = {"p": provider.provider_id, "q": vector, "t": tokens.lower(), "k": k}
-    rows = await _search_read(reader, SEARCH, params)
-    body: dict = {
-        "query": query,
-        "tokens": tokens,
-        "results": [{"key": r["key"], "score": r["s"]} for r in rows],
-    }
+    texts = [query, translation] if translated else [query]
+    vectors = provider.embed(texts)  # each provider checks one vector per text
+    params = {"p": provider.provider_id, "q": vectors[0], "t": tokens.lower(), "k": k}
+    body: dict = {"query": query, "tokens": tokens}
+    if translated:
+        translation_tokens = tokenizer.tokens(translation)
+        params.update(q2=vectors[1], t2=translation_tokens.lower())
+        body.update(translation=translation, translation_tokens=translation_tokens)
+    rows = await _search_read(reader, SEARCH_TRANSLATED if translated else SEARCH, params)
+    body["results"] = [{"key": r["key"], "score": r["s"]} for r in rows]
     if not rows:
         body["diagnosis"] = await _diagnose(reader, provider.provider_id)
     return body

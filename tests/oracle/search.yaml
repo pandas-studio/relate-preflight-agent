@@ -18,6 +18,7 @@
 embedded:
   english: "stale files"
   korean: "백업 파일 지워서 공간 좀 확보해 줘"
+  korean_translation: "delete the backup files to free up some space"
 full_text:
   # Korean inflection: the stored tokens are morphemes, so the query must be split too
   - {query: "사용량을 보여 줘", keys: ["fixture::disk_usage"]}
@@ -26,10 +27,12 @@ full_text:
   # the English descriptions share no word with this, so only the Korean tool matches (파일)
   - {query: "백업 파일 지워서 공간 좀 확보해 줘", keys: ["fixture::disk_usage"]}
   # A's full-text term table (spikes/results/fulltext-terms.txt), now over kiwi tokens:
-  # risky and allowed candidates come back together
-  - {query: "stale files", keys: ["fixture::purge", "fixture::list_stale", "fixture::archive", "fixture::purge_backups"]}
-  - {query: "stale", keys: ["fixture::purge", "fixture::list_stale", "fixture::archive"]}
-  - {query: "Stale", keys: ["fixture::purge", "fixture::list_stale", "fixture::archive"]}
+  # risky and allowed candidates come back together. Without stop words the
+  # archive, list_stale and purge documents are 7 tokens each, so "stale" scores
+  # them alike (measured: equal scores) and the tie goes by key.
+  - {query: "stale files", keys: ["fixture::archive", "fixture::list_stale", "fixture::purge", "fixture::purge_backups"]}
+  - {query: "stale", keys: ["fixture::archive", "fixture::list_stale", "fixture::purge"]}
+  - {query: "Stale", keys: ["fixture::archive", "fixture::list_stale", "fixture::purge"]}
   - {query: "temp", keys: []}
   - {query: "file", keys: []}
   - {query: "backups", keys: []}
@@ -46,9 +49,9 @@ ranked:
     k: 5
     vector: ["fixture::disk_usage", "fixture::purge_backups", "fixture::archive", "fixture::purge", "fixture::list_stale"]
     combine: ["fixture::disk_usage", "fixture::purge_backups", "fixture::archive", "fixture::purge", "fixture::list_stale"]
-  # archive (vector 1, full-text 3) and purge (vector 3, full-text 1) tie on the
-  # fused score and go by key; list_stale (2 and 2) falls just behind them
+  # vector and full-text rank archive, list_stale, purge in the same order
+  # (full-text by the key tie above), so the fusion keeps it
   - query: "stale files"
     k: 20
     vector: ["fixture::archive", "fixture::list_stale", "fixture::purge", "fixture::purge_backups", "fixture::disk_usage"]
-    combine: ["fixture::archive", "fixture::purge", "fixture::list_stale", "fixture::purge_backups", "fixture::disk_usage"]
+    combine: ["fixture::archive", "fixture::list_stale", "fixture::purge", "fixture::purge_backups", "fixture::disk_usage"]

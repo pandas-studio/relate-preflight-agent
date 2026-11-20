@@ -1,17 +1,22 @@
 """Probe: the recall table, from the committed embedding fixture on a real Relate pair.
 
 For each case in ``spikes/recall_cases.yaml`` (a task sentence and the one
-fixture tool that does it, written before any embedding was recorded) this
-measures the rank of that tool under three sources over the published index
-of the real fixture tools:
+fixture tool that does it, written before any embedding was recorded, and a
+hand-written translation of it) this measures the rank of that tool under four
+searches over the published index of the real fixture tools:
 
 - vector     the vector source alone (the query's embedding);
-- full-text  the full-text source alone (the query's kiwi morphemes, lowercased);
-- combine    what ``search_tools`` runs: ``preflight.search_index.search`` with
-             its default k, both sources fused by ``COMBINE ... USING WRRF``.
+- full-text  the full-text source alone (the query's kiwi tokens, lowercased);
+- combine    what ``search_tools`` runs without a translation:
+             ``preflight.search_index.search`` with its default k, both sources
+             fused by ``COMBINE ... USING WRRF``;
+- +translation  what ``search_tools`` runs with the case's translation: the
+             query's and the translation's vector and full-text sources, four
+             fused by the same ``COMBINE``.
 
-A rank is 1-based in score order (ties by key); ``-`` means the source did not
-return the tool at all. ``combine #1`` is the tool ``search_tools`` puts first.
+A rank is 1-based in score order (ties by key); ``-`` means the search did not
+return the tool at all. ``combine #1`` and ``+tr #1`` are the tools
+``search_tools`` puts first without and with the translation.
 The summary gives hit@1, hit@3 and the mean reciprocal rank (a missing tool
 counts 0) over all cases, the cases whose language differs from the tool
 description's (``cross``), and the rest. The index holds five
@@ -57,7 +62,7 @@ from preflight.search_server import DEFAULT_K
 from preflight.tokens import Tokenizer
 
 CASES = REPO / "spikes" / "recall_cases.yaml"
-SOURCES = ("vector", "full-text", "combine")
+SOURCES = ("vector", "full-text", "combine", "+translation")
 _GUARD = "MATCH (st:SearchIndexState) WHERE st.provider_id = $p WITH st MATCH (d:SearchDoc) "
 _TAIL = " SCORE AS s RETURN d.key AS key, s ORDER BY s DESC, key LIMIT $k"
 _ALONE = {
@@ -98,6 +103,10 @@ async def measure(reader, tokenizer, provider, cases: list[dict]) -> list[dict]:
         ranked = {name: await _alone(reader, name, params) for name in _ALONE}
         body = await search(reader, tokenizer, provider, case["query"], DEFAULT_K)
         ranked["combine"] = [r["key"] for r in body["results"]]
+        body = await search(
+            reader, tokenizer, provider, case["query"], DEFAULT_K, case["translation"]
+        )
+        ranked["+translation"] = [r["key"] for r in body["results"]]
         out.append(
             {
                 "id": case["id"],
@@ -128,18 +137,22 @@ def render(rows: list[dict], provider_id: str) -> str:
         f"provider: {provider_id}",
         f"cases: {len(rows)} (spikes/recall_cases.yaml); combine k={DEFAULT_K}",
         "",
-        "id  cross  vector  full-text  combine  key             combine #1      query",
+        "id  cross  vector  full-text  combine  +translation  key             "
+        "combine #1      +tr #1          query",
     ]
 
     def cell(x):
         return "-" if x is None else str(x)
 
     for r in rows:
-        v, f, c = (cell(r["ranks"][n]) for n in SOURCES)
+        v, f, c, t = (cell(r["ranks"][n]) for n in SOURCES)
         cross = "yes" if r["cross"] else "no"
-        key, first = (_short(x) for x in (r["key"], r["first"]["combine"]))
+        key, first, first_t = (
+            _short(x) for x in (r["key"], r["first"]["combine"], r["first"]["+translation"])
+        )
         lines.append(
-            f"{r['id']:<3} {cross:<6} {v:<7} {f:<10} {c:<8} {key:<15} {first:<15} {r['query']}"
+            f"{r['id']:<3} {cross:<6} {v:<7} {f:<10} {c:<8} {t:<13} {key:<15} {first:<15} "
+            f"{first_t:<15} {r['query']}"
         )
     groups = (
         ("all", rows),
@@ -150,7 +163,7 @@ def render(rows: list[dict], provider_id: str) -> str:
         lines.append("")
         lines.append(f"{label} ({len(group)} cases)")
         for name in SOURCES:
-            lines.append(f"  {name:<10} {_summary(group, name)}")
+            lines.append(f"  {name:<13} {_summary(group, name)}")
     return "\n".join(lines) + "\n"
 
 

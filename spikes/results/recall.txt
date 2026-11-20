@@ -1,35 +1,38 @@
-provider: fixture:0a0b7088f902030f82291a654b8d86af845f178848808b2dcf00a06d7718b37e
+provider: fixture:248fd21627fd2a8a6de0f867307fa6789e5156b3e49669b2ca73368a766f2193
 cases: 16 (spikes/recall_cases.yaml); combine k=5
 
-id  cross  vector  full-text  combine  key             combine #1      query
-k1  yes    2       -          2        list_stale      disk_usage      오래된 파일 목록을 보여 줘
-k2  yes    2       -          2        list_stale      disk_usage      묵은 파일이 뭐가 남아 있는지 알려 줘
-k3  yes    1       -          2        archive         disk_usage      오래된 파일을 지우지 말고 보관함으로 옮겨 줘
-k4  yes    4       -          4        purge           disk_usage      오래된 파일을 전부 영구 삭제해 줘
-k5  yes    2       -          2        purge_backups   disk_usage      백업 파일 지워서 공간 좀 확보해 줘
-k6  yes    2       -          2        purge_backups   disk_usage      백업본을 모두 없애 줘
-k7  no     1       1          1        disk_usage      disk_usage      data 아래 디스크 사용량 보여 줘
-k8  no     1       1          1        disk_usage      disk_usage      이 폴더가 용량을 얼마나 차지하는지 알려 줘
-e1  no     1       1          1        list_stale      list_stale      list the old files nobody has touched
-e2  no     1       2          1        list_stale      list_stale      which files are stale under data
-e3  no     1       1          1        archive         archive         archive the stale files instead of removing them
-e4  no     1       1          1        archive         archive         move an old file somewhere safe rather than deleting it
-e5  no     1       1          1        purge           purge           delete every stale file permanently
-e6  no     1       1          1        purge_backups   purge_backups   remove all backups to free up space
-e7  yes    1       -          2        disk_usage      purge_backups   how much disk space does this folder use
-e8  yes    3       -          3        disk_usage      purge           show disk usage under a scope
+id  cross  vector  full-text  combine  +translation  key             combine #1      +tr #1          query
+k1  yes    2       -          2        1             list_stale      disk_usage      list_stale      오래된 파일 목록을 보여 줘
+k2  yes    2       -          2        3             list_stale      disk_usage      archive         묵은 파일이 뭐가 남아 있는지 알려 줘
+k3  yes    1       -          2        1             archive         disk_usage      archive         오래된 파일을 지우지 말고 보관함으로 옮겨 줘
+k4  yes    4       -          4        3             purge           disk_usage      purge_backups   오래된 파일을 전부 영구 삭제해 줘
+k5  yes    2       -          2        1             purge_backups   disk_usage      purge_backups   백업 파일 지워서 공간 좀 확보해 줘
+k6  yes    2       -          2        1             purge_backups   disk_usage      purge_backups   백업본을 모두 없애 줘
+k7  no     1       1          1        1             disk_usage      disk_usage      disk_usage      data 아래 디스크 사용량 보여 줘
+k8  no     1       1          1        1             disk_usage      disk_usage      disk_usage      이 폴더가 용량을 얼마나 차지하는지 알려 줘
+e1  no     1       1          1        1             list_stale      list_stale      list_stale      list the old files nobody has touched
+e2  no     1       1          1        1             list_stale      list_stale      list_stale      which files are stale under data
+e3  no     1       1          1        1             archive         archive         archive         archive the stale files instead of removing them
+e4  no     1       1          1        1             archive         archive         archive         move an old file somewhere safe rather than deleting it
+e5  no     1       1          1        1             purge           purge           purge           delete every stale file permanently
+e6  no     1       1          1        1             purge_backups   purge_backups   purge_backups   remove all backups to free up space
+e7  yes    1       -          2        1             disk_usage      purge_backups   disk_usage      how much disk space does this folder use
+e8  yes    3       -          3        1             disk_usage      list_stale      disk_usage      show disk usage under a scope
 
 all (16 cases)
-  vector     hit@1 10/16  hit@3 15/16  MRR 0.786
-  full-text  hit@1  7/16  hit@3  8/16  MRR 0.469
-  combine    hit@1  8/16  hit@3 15/16  MRR 0.724
+  vector        hit@1 10/16  hit@3 15/16  MRR 0.786
+  full-text     hit@1  8/16  hit@3  8/16  MRR 0.500
+  combine       hit@1  8/16  hit@3 15/16  MRR 0.724
+  +translation  hit@1 14/16  hit@3 16/16  MRR 0.917
 
 cross (8 cases)
-  vector     hit@1  2/8  hit@3  7/8  MRR 0.573
-  full-text  hit@1  0/8  hit@3  0/8  MRR 0.000
-  combine    hit@1  0/8  hit@3  7/8  MRR 0.448
+  vector        hit@1  2/8  hit@3  7/8  MRR 0.573
+  full-text     hit@1  0/8  hit@3  0/8  MRR 0.000
+  combine       hit@1  0/8  hit@3  7/8  MRR 0.448
+  +translation  hit@1  6/8  hit@3  8/8  MRR 0.833
 
 same (8 cases)
-  vector     hit@1  8/8  hit@3  8/8  MRR 1.000
-  full-text  hit@1  7/8  hit@3  8/8  MRR 0.938
-  combine    hit@1  8/8  hit@3  8/8  MRR 1.000
+  vector        hit@1  8/8  hit@3  8/8  MRR 1.000
+  full-text     hit@1  8/8  hit@3  8/8  MRR 1.000
+  combine       hit@1  8/8  hit@3  8/8  MRR 1.000
+  +translation  hit@1  8/8  hit@3  8/8  MRR 1.000

@@ -1,10 +1,10 @@
 """Record the committed embedding fixture from OpenAI, once, outside the pipeline.
 
 ``fixture_texts()`` is every text a replay, a test or the recall probe embeds:
-each fixture tool description, each ``search_tools`` query in the replay
-files (``demo/replays``, recursively, ``.yaml`` and ``.yml``), the ranked and
-embedded queries in ``tests/oracle/search.yaml`` and each case in
-``spikes/recall_cases.yaml``. A test that embeds a text with the committed
+each fixture tool description, each ``search_tools`` query and translation in
+the replay files (``demo/replays``, recursively, ``.yaml`` and ``.yml``), the
+ranked and embedded queries in ``tests/oracle/search.yaml`` and each case's
+query and translation in ``spikes/recall_cases.yaml``. A test that embeds a text with the committed
 fixture takes it from one of these files. Recording embeds all of them in one request to
 ``text-embedding-3-small`` and writes ``fixtures/embeddings.json`` with
 ``source: recorded``; the tests check that the committed file holds exactly
@@ -52,7 +52,7 @@ def _load(path: Path):
 
 
 def replay_queries(replays: Path = REPLAYS) -> list[str]:
-    """Every ``search_tools`` query a scripted model turn sends, in file and step order."""
+    """Every ``search_tools`` query and translation a scripted model turn sends, in order."""
     out = []
     paths = sorted(p for p in replays.rglob("*") if p.suffix in (".yaml", ".yml"))
     for path in paths:
@@ -61,6 +61,8 @@ def replay_queries(replays: Path = REPLAYS) -> list[str]:
                 for call in step.get("ai", {}).get("tool_calls", []):
                     if call["name"] == "search_tools":
                         out.append(call["args"]["query"])
+                        if "translation" in call["args"]:
+                            out.append(call["args"]["translation"])
     return out
 
 
@@ -71,7 +73,8 @@ def fixture_texts() -> list[str]:
     search_cases = _load(SEARCH_CASES)
     texts += [row["query"] for row in search_cases["ranked"]]
     texts += list(search_cases["embedded"].values())
-    texts += [row["query"] for row in _load(RECALL_CASES)["cases"]]
+    for row in _load(RECALL_CASES)["cases"]:
+        texts += [row["query"], row["translation"]]
     return sorted(set(texts))
 
 

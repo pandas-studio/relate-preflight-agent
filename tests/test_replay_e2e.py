@@ -55,17 +55,29 @@ MUTATIONS = {
     # search_tools: a candidate key, the rank of the Korean query's top candidate,
     # the kiwi tokens it reports, and a fused score
     "rows": (
-        '- {key: "fixture::purge_backups", score: 0.03149801587301587}',
-        '- {key: "fixture::purge_backupz", score: 0.03149801587301587}',
+        '- {key: "fixture::purge_backups", score: 0.04688263125763126}',
+        '- {key: "fixture::purge_backupz", score: 0.04688263125763126}',
     ),
     "rank": (  # two whole rows swapped: same keys and scores, another order
-        '- {key: "fixture::disk_usage", score: 0.03278688524590164}\n'
-        '                - {key: "fixture::list_stale", score: 0.016129032258064516}',
-        '- {key: "fixture::list_stale", score: 0.016129032258064516}\n'
-        '                - {key: "fixture::disk_usage", score: 0.03278688524590164}',
+        '- {key: "fixture::purge_backups", score: 0.048915917503966164}\n'
+        '                - {key: "fixture::disk_usage", score: 0.04841188524590165}',
+        '- {key: "fixture::disk_usage", score: 0.04841188524590165}\n'
+        '                - {key: "fixture::purge_backups", score: 0.048915917503966164}',
     ),
     "tokens": ("tokens: 백업 파일 지우 공간 확보", "tokens: 백업 파일 지워서 공간 확보"),
-    "score": ("score: 0.032018442622950824}", "score: 0.032}"),
+    "score": ("score: 0.047891458495966696}", "score: 0.0478}"),
+    # the translation search_tools echoes, and its kiwi tokens
+    "translation": (
+        "              translation: show the disk usage under data\n"
+        "              translation_tokens:",
+        "              translation: show disk usage under data\n              translation_tokens:",
+    ),
+    "translation_tokens": (
+        "translation_tokens: delete backup files free up some space",
+        "translation_tokens: delete the backup files free up some space",
+    ),
+    # the model's call without its translation: the two-source search answers instead
+    "translation_arg": ("                translation: show the disk usage under data\n", ""),
     # the Korean thread's one executed call, and its result
     "ko_executed": (
         "    executed:\n"

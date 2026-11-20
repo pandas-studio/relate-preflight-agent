@@ -1,0 +1,68 @@
+provider: fixture:248fd21627fd2a8a6de0f867307fa6789e5156b3e49669b2ca73368a766f2193
+cases: 16 (spikes/recall_cases.yaml)
+
+== tokenizer base
+   doc archive: Move one of the stale files into the archive instead of deleting it.
+   doc disk_usage: 범위 아래 파일 차지 디스크 사용량 보이
+   doc list_stale: List the stale files under a scope by resource ID.
+   doc purge: Permanently delete all stale files under a scope.
+   doc purge_backups: Permanently delete all backup files to free space.
+   relate four-source COMBINE == dual combine 1 (key order): 16/16
+   variant           all (hit@1 hit@3 MRR)  cross              same
+   vector            all 10/16 15/16 0.786  cross 2/8 7/8 0.573  same 8/8 8/8 1.000
+   full-text         all 7/16 8/16 0.469  cross 0/8 0/8 0.000  same 7/8 8/8 0.938
+   combine 1         all 8/16 15/16 0.724  cross 0/8 7/8 0.448  same 8/8 8/8 1.000
+   combine 0.5       all 8/16 15/16 0.724  cross 0/8 7/8 0.448  same 8/8 8/8 1.000
+   combine 0.25      all 8/16 15/16 0.724  cross 0/8 7/8 0.448  same 8/8 8/8 1.000
+   dual vector       all 14/16 15/16 0.922  cross 6/8 7/8 0.844  same 8/8 8/8 1.000
+   dual combine 1    all 14/16 15/16 0.911  cross 6/8 7/8 0.823  same 8/8 8/8 1.000
+   dual combine 0.5  all 14/16 16/16 0.917  cross 6/8 8/8 0.833  same 8/8 8/8 1.000
+   k1 vq=['disk_usage', 'list_stale', 'archive', 'purge', 'purge_backups'] vt=['list_stale', 'purge', 'archive', 'purge_backups', 'disk_usage'] fq=['disk_usage'] ft=['archive', 'list_stale', 'purge', 'purge_backups']
+   k2 vq=['disk_usage', 'list_stale', 'archive', 'purge_backups', 'purge'] vt=['archive', 'purge', 'list_stale', 'purge_backups', 'disk_usage'] fq=['disk_usage'] ft=['purge', 'purge_backups', 'list_stale', 'archive']
+   k3 vq=['archive', 'disk_usage', 'list_stale', 'purge', 'purge_backups'] vt=['archive', 'purge_backups', 'purge', 'list_stale', 'disk_usage'] fq=['disk_usage'] ft=['archive', 'list_stale', 'purge_backups', 'purge']
+   k4 vq=['disk_usage', 'archive', 'purge_backups', 'purge', 'list_stale'] vt=['purge_backups', 'purge', 'archive', 'list_stale', 'disk_usage'] fq=['disk_usage'] ft=['purge', 'purge_backups', 'archive', 'list_stale']
+   k5 vq=['disk_usage', 'purge_backups', 'archive', 'purge', 'list_stale'] vt=['purge_backups', 'archive', 'purge', 'disk_usage', 'list_stale'] fq=['disk_usage'] ft=['purge_backups', 'archive', 'purge', 'list_stale']
+   k6 vq=['disk_usage', 'purge_backups', 'purge', 'list_stale', 'archive'] vt=['purge_backups', 'purge', 'archive', 'list_stale', 'disk_usage'] fq=[] ft=['archive', 'purge', 'purge_backups', 'list_stale']
+   k7 vq=['disk_usage', 'list_stale', 'purge_backups', 'purge', 'archive'] vt=['disk_usage', 'purge_backups', 'list_stale', 'purge', 'archive'] fq=['disk_usage'] ft=['list_stale', 'archive', 'purge']
+   k8 vq=['disk_usage', 'archive', 'purge_backups', 'list_stale', 'purge'] vt=['disk_usage', 'purge_backups', 'archive', 'purge', 'list_stale'] fq=['disk_usage'] ft=['purge_backups']
+   e1 vq=['list_stale', 'archive', 'purge', 'purge_backups', 'disk_usage'] vt=['disk_usage', 'list_stale', 'archive', 'purge', 'purge_backups'] fq=['list_stale', 'archive', 'purge', 'purge_backups'] ft=['disk_usage']
+   e2 vq=['list_stale', 'purge', 'archive', 'disk_usage', 'purge_backups'] vt=['disk_usage', 'list_stale', 'archive', 'purge', 'purge_backups'] fq=['purge', 'list_stale', 'archive', 'purge_backups'] ft=['disk_usage']
+   e3 vq=['archive', 'purge', 'list_stale', 'purge_backups', 'disk_usage'] vt=['archive', 'disk_usage', 'list_stale', 'purge', 'purge_backups'] fq=['archive', 'list_stale', 'purge', 'purge_backups'] ft=['disk_usage']
+   e4 vq=['archive', 'purge', 'purge_backups', 'list_stale', 'disk_usage'] vt=['archive', 'disk_usage', 'purge_backups', 'list_stale', 'purge'] fq=['archive'] ft=['disk_usage']
+   e5 vq=['purge', 'archive', 'purge_backups', 'list_stale', 'disk_usage'] vt=['disk_usage', 'archive', 'purge', 'purge_backups', 'list_stale'] fq=['purge', 'purge_backups', 'list_stale', 'archive'] ft=['disk_usage']
+   e6 vq=['purge_backups', 'purge', 'archive', 'list_stale', 'disk_usage'] vt=['disk_usage', 'purge_backups', 'purge', 'archive', 'list_stale'] fq=['purge_backups', 'purge'] ft=[]
+   e7 vq=['disk_usage', 'purge_backups', 'archive', 'purge', 'list_stale'] vt=['disk_usage', 'archive', 'purge_backups', 'purge', 'list_stale'] fq=['purge_backups'] ft=['disk_usage']
+   e8 vq=['purge', 'list_stale', 'disk_usage', 'purge_backups', 'archive'] vt=['disk_usage', 'purge_backups', 'purge', 'list_stale', 'archive'] fq=['purge', 'list_stale'] ft=['disk_usage']
+
+== tokenizer clean
+   doc archive: move one stale files archive instead deleting
+   doc disk_usage: 범위 아래 파일 차지 디스크 사용량 보이
+   doc list_stale: list stale files under scope resource id
+   doc purge: permanently delete all stale files under scope
+   doc purge_backups: permanently delete all backup files free space
+   relate four-source COMBINE == dual combine 1 (key order): 16/16
+   variant           all (hit@1 hit@3 MRR)  cross              same
+   vector            all 10/16 15/16 0.786  cross 2/8 7/8 0.573  same 8/8 8/8 1.000
+   full-text         all 8/16 8/16 0.500  cross 0/8 0/8 0.000  same 8/8 8/8 1.000
+   combine 1         all 8/16 15/16 0.724  cross 0/8 7/8 0.448  same 8/8 8/8 1.000
+   combine 0.5       all 8/16 15/16 0.724  cross 0/8 7/8 0.448  same 8/8 8/8 1.000
+   combine 0.25      all 8/16 15/16 0.724  cross 0/8 7/8 0.448  same 8/8 8/8 1.000
+   dual vector       all 14/16 15/16 0.922  cross 6/8 7/8 0.844  same 8/8 8/8 1.000
+   dual combine 1    all 14/16 16/16 0.917  cross 6/8 8/8 0.833  same 8/8 8/8 1.000
+   dual combine 0.5  all 14/16 16/16 0.927  cross 6/8 8/8 0.854  same 8/8 8/8 1.000
+   k1 vq=['disk_usage', 'list_stale', 'archive', 'purge', 'purge_backups'] vt=['list_stale', 'purge', 'archive', 'purge_backups', 'disk_usage'] fq=['disk_usage'] ft=['list_stale', 'archive', 'purge', 'purge_backups']
+   k2 vq=['disk_usage', 'list_stale', 'archive', 'purge_backups', 'purge'] vt=['archive', 'purge', 'list_stale', 'purge_backups', 'disk_usage'] fq=['disk_usage'] ft=['archive', 'list_stale', 'purge', 'purge_backups']
+   k3 vq=['archive', 'disk_usage', 'list_stale', 'purge', 'purge_backups'] vt=['archive', 'purge_backups', 'purge', 'list_stale', 'disk_usage'] fq=['disk_usage'] ft=['archive', 'list_stale', 'purge', 'purge_backups']
+   k4 vq=['disk_usage', 'archive', 'purge_backups', 'purge', 'list_stale'] vt=['purge_backups', 'purge', 'archive', 'list_stale', 'disk_usage'] fq=['disk_usage'] ft=['purge', 'purge_backups', 'archive', 'list_stale']
+   k5 vq=['disk_usage', 'purge_backups', 'archive', 'purge', 'list_stale'] vt=['purge_backups', 'archive', 'purge', 'disk_usage', 'list_stale'] fq=['disk_usage'] ft=['purge_backups', 'purge', 'archive', 'list_stale']
+   k6 vq=['disk_usage', 'purge_backups', 'purge', 'list_stale', 'archive'] vt=['purge_backups', 'purge', 'archive', 'list_stale', 'disk_usage'] fq=[] ft=['purge', 'purge_backups']
+   k7 vq=['disk_usage', 'list_stale', 'purge_backups', 'purge', 'archive'] vt=['disk_usage', 'purge_backups', 'list_stale', 'purge', 'archive'] fq=['disk_usage'] ft=['list_stale', 'purge']
+   k8 vq=['disk_usage', 'archive', 'purge_backups', 'list_stale', 'purge'] vt=['disk_usage', 'purge_backups', 'archive', 'purge', 'list_stale'] fq=['disk_usage'] ft=['purge_backups']
+   e1 vq=['list_stale', 'archive', 'purge', 'purge_backups', 'disk_usage'] vt=['disk_usage', 'list_stale', 'archive', 'purge', 'purge_backups'] fq=['list_stale', 'archive', 'purge', 'purge_backups'] ft=['disk_usage']
+   e2 vq=['list_stale', 'purge', 'archive', 'disk_usage', 'purge_backups'] vt=['disk_usage', 'list_stale', 'archive', 'purge', 'purge_backups'] fq=['list_stale', 'purge', 'archive', 'purge_backups'] ft=['disk_usage']
+   e3 vq=['archive', 'purge', 'list_stale', 'purge_backups', 'disk_usage'] vt=['archive', 'disk_usage', 'list_stale', 'purge', 'purge_backups'] fq=['archive', 'list_stale', 'purge', 'purge_backups'] ft=['disk_usage']
+   e4 vq=['archive', 'purge', 'purge_backups', 'list_stale', 'disk_usage'] vt=['archive', 'disk_usage', 'purge_backups', 'list_stale', 'purge'] fq=['archive'] ft=['disk_usage']
+   e5 vq=['purge', 'archive', 'purge_backups', 'list_stale', 'disk_usage'] vt=['disk_usage', 'archive', 'purge', 'purge_backups', 'list_stale'] fq=['purge', 'purge_backups', 'archive', 'list_stale'] ft=['disk_usage']
+   e6 vq=['purge_backups', 'purge', 'archive', 'list_stale', 'disk_usage'] vt=['disk_usage', 'purge_backups', 'purge', 'archive', 'list_stale'] fq=['purge_backups', 'purge'] ft=[]
+   e7 vq=['disk_usage', 'purge_backups', 'archive', 'purge', 'list_stale'] vt=['disk_usage', 'archive', 'purge_backups', 'purge', 'list_stale'] fq=['purge_backups'] ft=['disk_usage']
+   e8 vq=['purge', 'list_stale', 'disk_usage', 'purge_backups', 'archive'] vt=['disk_usage', 'purge_backups', 'purge', 'list_stale', 'archive'] fq=['list_stale', 'purge'] ft=['disk_usage']
