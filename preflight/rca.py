@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -480,6 +481,8 @@ def build(workdir: Path) -> Path:
 
     Every thread's document is built and checked before anything is written, and after
     the load every label and relationship type this module writes is counted against them.
+    The store is built under a name of its own in ``workdir`` and renamed to ``rca`` only
+    when complete, so a failed build removes only what it made, never another build's store.
     """
     db, store, rca = workdir / "checkpoints.sqlite", workdir / "store", workdir / "rca"
     if rca.exists():
@@ -491,9 +494,10 @@ def build(workdir: Path) -> Path:
         for thread in threads(db):
             trace = ingest(db, thread, tmp / f"trace-{len(docs)}.json")
             docs.append(document(thread, trace, attribute(history(db, thread)), graph))
+        staging = workdir / f".rca-{secrets.token_hex(8)}"
         try:
             clone = subprocess.run(
-                [str(RELATE_BIN), "clone", str(store), str(rca)],
+                [str(RELATE_BIN), "clone", str(store), str(staging)],
                 capture_output=True,
                 text=True,
                 env=os_env(),
@@ -501,17 +505,21 @@ def build(workdir: Path) -> Path:
             )
             if clone.returncode != 0:
                 raise RcaError(f"relate clone: {clone.stderr.strip()[:500]}")
-            if any(counts(rca).values()):
+            if any(counts(staging).values()):
                 raise RcaError("the run's store already holds RCA nodes")
             for i, doc in enumerate(docs):
                 path = tmp / f"load-{i}.json"
                 path.write_text(json.dumps(doc), encoding="utf-8")
-                _write(rca, LOAD, doc=path)
-            written, expected = counts(rca), expected_counts(docs)
+                _write(staging, LOAD, doc=path)
+            written, expected = counts(staging), expected_counts(docs)
             if written != expected:
                 raise RcaError(f"wrote {written}, expected {expected}")
+            try:
+                staging.rename(rca)  # refused when another build's rca is already there
+            except OSError as exc:
+                raise RcaError(f"{rca} could not be written: {exc}") from exc
         except BaseException:
-            shutil.rmtree(rca, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
             raise
     return rca
 

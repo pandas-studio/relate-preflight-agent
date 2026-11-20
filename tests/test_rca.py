@@ -631,3 +631,30 @@ def test_a_clone_that_fails_after_creating_its_directory_leaves_none(run, tmp_pa
     with pytest.raises(RcaError, match="clone"):
         build(copy)
     assert not (copy / "rca").exists()
+    assert not list(copy.glob(".rca-*"))
+
+
+@pytest.mark.relate
+def test_a_failed_build_leaves_a_competing_builds_store_alone(run, tmp_path, monkeypatch):
+    """Another build writes rca while this one is loading: this one fails at the rename and
+    removes only its own staging directory."""
+    import shutil
+    import subprocess
+
+    import preflight.rca as rca_module
+
+    copy = tmp_path / "run"
+    shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
+    real = subprocess.run
+
+    def competitor_finishes_first(argv, *args, **kwargs):
+        if argv[1:2] == ["clone"]:
+            (copy / "rca").mkdir()
+            (copy / "rca" / "theirs").write_text("complete")
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(rca_module.subprocess, "run", competitor_finishes_first)
+    with pytest.raises(RcaError, match="could not be written"):
+        build(copy)
+    assert (copy / "rca" / "theirs").read_text() == "complete"
+    assert not list(copy.glob(".rca-*"))
