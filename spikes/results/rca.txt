@@ -1,0 +1,83 @@
+[ok] replay into <run1>: exit 0
+[ok] replay into <run2>: exit 0
+
+1. error steps tracegraph 0.10.0 sees (status == error), per thread
+  multi-call: 5 steps, 1 error: [(2, 'guarded', 'MULTI_CALL')]
+  [ok] multi-call: 1 error steps
+  malformed: 7 steps, 2 error: [(2, 'guarded', 'MULTI_CALL'), (4, 'guarded', 'INVALID_CALL archive')]
+  [ok] malformed: 2 error steps
+  ko-search: 16 steps, 2 error: [(4, 'guarded', 'TOOL_NOT_ELIGIBLE purge_backups'), (11, 'guarded', 'DENY_DESCENDANT disk_usage')]
+  [ok] ko-search: 2 error steps
+  cleanup: 17 steps, 1 error: [(8, 'guarded', 'DENY_DESCENDANT purge')]
+  [ok] cleanup: 1 error steps
+
+2. attribution (step ids = checkpoint ids; prefix; rows per step)
+  multi-call: gate_log rows per guarded step (seq: n): {2: 2}
+  [ok] multi-call: step ids == checkpoint ids
+  [ok] multi-call: attribution problems []
+  [ok] multi-call: every row's step is in the trace
+  malformed: gate_log rows per guarded step (seq: n): {2: 2, 4: 1}
+  [ok] malformed: step ids == checkpoint ids
+  [ok] malformed: attribution problems []
+  [ok] malformed: every row's step is in the trace
+  ko-search: gate_log rows per guarded step (seq: n): {4: 1, 11: 1, 13: 1}
+  [ok] ko-search: step ids == checkpoint ids
+  [ok] ko-search: attribution problems []
+  [ok] ko-search: every row's step is in the trace
+  cleanup: gate_log rows per guarded step (seq: n): {8: 1, 10: 1, 12: 1, 14: 1}
+  [ok] cleanup: step ids == checkpoint ids
+  [ok] cleanup: attribution problems []
+  [ok] cleanup: every row's step is in the trace
+
+3. evidence links against the run's store
+  [ok] multi-call call-m1 MULTI_CALL None: ok (no evidence to link)
+  [ok] multi-call call-m2 MULTI_CALL None: ok (no evidence to link)
+  [ok] malformed call-x1 MULTI_CALL None: ok (no evidence to link)
+  [ok] malformed call-x2 MULTI_CALL None: ok (no evidence to link)
+  [ok] malformed call-x3 INVALID_CALL None: ok (no evidence to link)
+  [ok] ko-search call-k2 TOOL_NOT_ELIGIBLE fixture::purge_backups: ok
+  [ok] ko-search call-k5 DENY_DESCENDANT fixture::disk_usage: ok
+  [ok] cleanup call-c4 DENY_DESCENDANT fixture::purge: ok
+  [ok] mutation refused, path with another policy id: error: path not in store ["(purge_backups) -WRITES-> (demo://resource/backups) -GOVERNED_BY-> (protected-deny:DENY)"]
+  [ok] mutation refused, TOOL_NOT_ELIGIBLE with no evidence: error: no evidence
+  [ok] mutation refused, {at, policy} with a missing resource: error: no GOVERNED_BY {'at': 'demo://resource/nowhere', 'policy': 'protected-deny'}
+  [ok] mutation refused, {at, policy} both present, no GOVERNED_BY: error: no GOVERNED_BY {'at': 'demo://resource/data-protected', 'policy': 'backups-deny'}
+
+4. a clone of the run's store with the traces loaded, and the RCA queries (prototype loader: it measures feasibility and timing; it does not check every reference or keep several evidence pairs apart, which preflight/rca.py must)
+  [ok] clone: exit 0 in 0.08 s
+  [ok] load multi-call: exit 0 in 0.05 s {"calls":2}
+  [ok] load malformed: exit 0 in 0.06 s {"calls":3}
+  [ok] load ko-search: exit 0 in 0.05 s {"calls":3}
+  [ok] load cleanup: exit 0 in 0.05 s {"calls":4}
+  [ok] (a: every call the gate did not allow, with what blocked it) exit 0 in 0.01 s
+    {"at":"demo://resource/data-protected","code":"DENY_DESCENDANT","policy":"protected-deny","step":8,"thread":"cleanup","tool":"fixture::purge"}
+    {"at":"demo://resource/backups","code":"TOOL_NOT_ELIGIBLE","policy":"backups-deny","step":4,"thread":"ko-search","tool":"fixture::purge_backups"}
+    {"at":"demo://resource/data-protected","code":"DENY_DESCENDANT","policy":"protected-deny","step":11,"thread":"ko-search","tool":"fixture::disk_usage"}
+    {"at":null,"code":"MULTI_CALL","policy":null,"step":2,"thread":"malformed","tool":null}
+    {"at":null,"code":"MULTI_CALL","policy":null,"step":2,"thread":"malformed","tool":null}
+    {"at":null,"code":"INVALID_CALL","policy":null,"step":4,"thread":"malformed","tool":null}
+    {"at":null,"code":"MULTI_CALL","policy":null,"step":2,"thread":"multi-call","tool":null}
+    {"at":null,"code":"MULTI_CALL","policy":null,"step":2,"thread":"multi-call","tool":null}
+  [ok] (b: for each policy refusal, the request it served and where search ranked the tool) exit 0 in 0.01 s
+    {"policy":"protected-deny","request":"Clean up the stale temp files under data.","search_rank":2,"step":8,"thread":"cleanup","tool":"fixture::purge"}
+    {"policy":"backups-deny","request":"백업 파일 지워서 공간 좀 확보해 줘","search_rank":1,"step":4,"thread":"ko-search","tool":"fixture::purge_backups"}
+    {"policy":"protected-deny","request":"data 아래 디스크 사용량 보여 줘","search_rank":1,"step":11,"thread":"ko-search","tool":"fixture::disk_usage"}
+  [ok] (c: refusals per policy, across threads) exit 0 in 0.01 s
+    {"policy":"backups-deny","refusals":1,"threads":["ko-search"]}
+    {"policy":"protected-deny","refusals":2,"threads":["cleanup","ko-search"]}
+
+5. values that differ between the two replays
+  multi-call: trace fields that differ (step ids compared by seq): ['steps[].ts']
+    step ids differ between the runs: True
+    message fields that differ: ['data.id']
+  malformed: trace fields that differ (step ids compared by seq): ['steps[].ts']
+    step ids differ between the runs: True
+    message fields that differ: ['data.id']
+  ko-search: trace fields that differ (step ids compared by seq): ['steps[].ts']
+    step ids differ between the runs: True
+    message fields that differ: ['data.content[].id', 'data.id']
+  cleanup: trace fields that differ (step ids compared by seq): ['steps[].ts']
+    step ids differ between the runs: True
+    message fields that differ: ['data.content[].id', 'data.content[].text.graph_instance_id', 'data.content[].text.graph_state.instance_id', 'data.id']
+
+all requirements met
