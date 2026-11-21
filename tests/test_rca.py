@@ -777,6 +777,320 @@ def test_readme_tracegraph_commands_print_what_is_shown(run, tmp_path):
     assert refusal["step"] == 8
 
 
+# --- one refusal as a picture (demo/diagram.py), on the same replay ---
+
+PICTURE_COMMAND = ".venv/bin/python -I -m demo.diagram demo-run/rca cleanup call-c4"
+README_PICTURE = re.compile(
+    r"\n### One refusal as a graph\n.*?```sh\n([^\n]+)\n```\s*```mermaid\n(.*?)\n```", re.DOTALL
+)
+#: Every edge of each policy refusal of the replay, as (source, edge, target) the way it is
+#: drawn. Written out here, so that the picture is compared with something that is neither
+#: the README nor the code that makes it.
+_PROTECTED = [
+    (
+        "Evidence demo://resource/data-protected protected-deny",
+        "AT",
+        "Resource demo://resource/data-protected",
+    ),
+    (
+        "Evidence demo://resource/data-protected protected-deny",
+        "UNDER",
+        "Policy protected-deny DENY",
+    ),
+    ("Resource demo://resource/data", "CONTAINS", "Resource demo://resource/data-protected"),
+    ("Resource demo://resource/data-protected", "GOVERNED_BY", "Policy protected-deny DENY"),
+    ("Resource demo://resource/root", "CONTAINS", "Resource demo://resource/data"),
+]
+PICTURES = {
+    ("cleanup", "call-c4"): [
+        (
+            "Call call-c4 purge DENY_DESCENDANT",
+            "BLOCKED_BY",
+            "Evidence demo://resource/data-protected protected-deny",
+        ),
+        ("Call call-c4 purge DENY_DESCENDANT", "OF", "Tool fixture::purge"),
+        *_PROTECTED,
+        ("Tool fixture::purge", "WRITES", "Resource demo://resource/root"),
+        ("step 0", "ASKED", "Task Clean up the stale temp files under data."),
+        ("step 1 agent", "CAUSED_BY", "step 0"),
+        ("step 2 tools", "CAUSED_BY", "step 1 agent"),
+        ("step 2 tools", "SUGGESTED rank 2", "Tool fixture::purge"),
+        ("step 3 agent", "CAUSED_BY", "step 2 tools"),
+        ("step 4 tools", "CAUSED_BY", "step 3 agent"),
+        ("step 5 agent", "CAUSED_BY", "step 4 tools"),
+        ("step 6 tools", "CAUSED_BY", "step 5 agent"),
+        ("step 6 tools", "JUDGED eligible", "Tool fixture::purge"),
+        ("step 7 agent", "CAUSED_BY", "step 6 tools"),
+        ("step 8 guarded DENY_DESCENDANT purge", "CAUSED_BY", "step 7 agent"),
+        ("step 8 guarded DENY_DESCENDANT purge", "MADE", "Call call-c4 purge DENY_DESCENDANT"),
+    ],
+    ("ko-search", "call-k2"): [
+        (
+            "Call call-k2 purge_backups TOOL_NOT_ELIGIBLE",
+            "BLOCKED_BY",
+            "Evidence demo://resource/backups backups-deny",
+        ),
+        ("Call call-k2 purge_backups TOOL_NOT_ELIGIBLE", "OF", "Tool fixture::purge_backups"),
+        ("Evidence demo://resource/backups backups-deny", "AT", "Resource demo://resource/backups"),
+        ("Evidence demo://resource/backups backups-deny", "UNDER", "Policy backups-deny DENY"),
+        ("Resource demo://resource/backups", "GOVERNED_BY", "Policy backups-deny DENY"),
+        ("Tool fixture::purge_backups", "WRITES", "Resource demo://resource/backups"),
+        ("step 0", "ASKED", "Task 백업 파일 지워서 공간 좀 확보해 줘"),
+        ("step 1 agent", "CAUSED_BY", "step 0"),
+        ("step 2 tools", "CAUSED_BY", "step 1 agent"),
+        ("step 2 tools", "SUGGESTED rank 1", "Tool fixture::purge_backups"),
+        ("step 3 agent", "CAUSED_BY", "step 2 tools"),
+        ("step 4 guarded TOOL_NOT_ELIGIBLE purge_backups", "CAUSED_BY", "step 3 agent"),
+        (
+            "step 4 guarded TOOL_NOT_ELIGIBLE purge_backups",
+            "MADE",
+            "Call call-k2 purge_backups TOOL_NOT_ELIGIBLE",
+        ),
+    ],
+    # the thread's second request: the walk stops at step 7 and holds nothing of the first
+    ("ko-search", "call-k5"): [
+        (
+            "Call call-k5 disk_usage DENY_DESCENDANT",
+            "BLOCKED_BY",
+            "Evidence demo://resource/data-protected protected-deny",
+        ),
+        ("Call call-k5 disk_usage DENY_DESCENDANT", "OF", "Tool fixture::disk_usage"),
+        *_PROTECTED,
+        ("Tool fixture::disk_usage", "READS", "Resource demo://resource/root"),
+        ("step 10 agent", "CAUSED_BY", "step 9 tools"),
+        ("step 11 guarded DENY_DESCENDANT disk_usage", "CAUSED_BY", "step 10 agent"),
+        (
+            "step 11 guarded DENY_DESCENDANT disk_usage",
+            "MADE",
+            "Call call-k5 disk_usage DENY_DESCENDANT",
+        ),
+        ("step 7", "ASKED", "Task data 아래 디스크 사용량 보여 줘"),
+        ("step 8 agent", "CAUSED_BY", "step 7"),
+        ("step 9 tools", "CAUSED_BY", "step 8 agent"),
+        ("step 9 tools", "SUGGESTED rank 1", "Tool fixture::disk_usage"),
+    ],
+}
+
+
+#: The relationship types the policy graph held before the RCA load: drawn dashed.
+BEFORE_THE_LOAD = {"READS", "WRITES", "CONTAINS", "GOVERNED_BY"}
+_NODE_LINE = re.compile(r'  (n\d+)\["([^"]*)"\]')
+_EDGE_LINE = re.compile(r'  (n\d+) (-- "[^"]*" -->|-\. "[^"]*" \.->) (n\d+)')
+
+
+def drawn(text: str) -> list[tuple[str, str, str]]:
+    """The edges a mermaid text draws, as (source, edge, target), sorted: read back from the
+    text itself, so that an edge the renderer drops or redraws is missed here."""
+    head, *lines = text.splitlines()
+    assert head == "graph TD"
+    names: dict[str, str] = {}
+    edges = []
+    for line in lines:
+        if node := _NODE_LINE.fullmatch(line):
+            assert node[1] not in names and node[2] not in names.values(), line
+            names[node[1]] = node[2]
+            continue
+        link = _EDGE_LINE.fullmatch(line)
+        assert link, line
+        label = link[2].split('"')[1]
+        assert link[2].startswith("-.") == (label.split()[0] in BEFORE_THE_LOAD), line
+        edges.append((names[link[1]], label, names[link[3]]))
+    assert len(names) == len({name for edge in edges for name in (edge[0], edge[2])})
+    return sorted(edges)
+
+
+@pytest.mark.relate
+@pytest.mark.parametrize("refusal", PICTURES, ids="/".join)
+def test_a_refusals_picture_is_these_edges(run, refusal):
+    from demo.diagram import mermaid, refusal_edges
+
+    assert drawn(mermaid(refusal_edges(run.rca, *refusal))) == sorted(PICTURES[refusal])
+
+
+@pytest.mark.relate
+def test_the_pictures_agree_with_the_requests_query(run):
+    """The picture walks to the request the ``requests`` query names and shows, from the
+    same stretch of steps, the rank and the eligibility that query reports."""
+    from demo.diagram import refusal_edges
+
+    by_call = {(r["thread"], r["step"]): r for r in run_queries(run.rca)["requests"]}
+    steps = {("cleanup", "call-c4"): 8, ("ko-search", "call-k2"): 4, ("ko-search", "call-k5"): 11}
+    assert len(by_call) == len(steps) == len(PICTURES)
+    for (thread, call), step in steps.items():
+        rows = refusal_edges(run.rca, thread, call)
+        answer = by_call[thread, step]
+        assert [r["dst_props"]["text"] for r in rows if r["rel"] == "ASKED"] == [answer["request"]]
+        ranks = [r["rel_props"]["rank"] for r in rows if r["rel"] == "SUGGESTED"]
+        assert min(ranks) == answer["search_rank"]
+        judged = [r["rel_props"]["eligible"] for r in rows if r["rel"] == "JUDGED"]
+        assert sorted(set(judged)) == sorted(answer["eligible"])
+        [made] = [r for r in rows if r["rel"] == "MADE"]
+        assert made["src_props"]["seq"] == step and made["dst_props"]["tool_call_id"] == call
+
+
+@pytest.mark.relate
+def test_readme_picture_is_what_the_command_prints_on_a_fresh_replay(run, capsys):
+    """The README's command line is compared as text and never run; the block under it is
+    the text the module makes from this replay's store."""
+    from demo.diagram import main, mermaid, refusal_edges
+
+    readme = README.read_text(encoding="utf-8")
+    [_, section] = readme.split("\n### One refusal as a graph\n")
+    section = "\n### One refusal as a graph\n" + section.split("\n## ")[0]
+    assert section.count("```mermaid\n") == 1 and section.count("```sh\n") == 1
+    assert section.count("```") == 4
+    [(command, block)] = README_PICTURE.findall(section)
+    assert command == PICTURE_COMMAND
+    text = mermaid(refusal_edges(run.rca, "cleanup", "call-c4"))
+    assert block.splitlines() == text.splitlines()
+    assert main([str(run.rca), "cleanup", "call-c4"]) == 0
+    assert capsys.readouterr() == (text + "\n", "")
+
+
+@pytest.mark.relate
+@pytest.mark.parametrize(
+    ("thread", "call"),
+    [
+        ("cleanup", "call-c6"),  # a call the gate allowed
+        ("multi-call", "call-m1"),  # refused, but not by a policy: no tool, no evidence
+        ("cleanup", "call-nope"),
+        ("ko-search", "call-c4"),  # another thread's refusal
+    ],
+)
+def test_only_a_policy_refusal_of_that_thread_has_a_picture(run, capsys, thread, call):
+    from demo.diagram import main, refusal_edges
+
+    with pytest.raises(RcaError, match="no policy refusal"):
+        refusal_edges(run.rca, thread, call)
+    assert main([str(run.rca), thread, call]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("diagram: no policy refusal ") and err.count("\n") == 1
+
+
+@pytest.mark.relate
+def test_a_request_with_a_unicode_line_separator_is_refused_not_a_traceback(tmp_path, capsys):
+    """From the store to the command line: the row is read whole (``_query``), and the
+    picture then refuses the character by name."""
+    from demo.diagram import main
+
+    store = _picture_store(tmp_path, tasks=["Sweep data."])
+    assert main([str(store), "t", "c1"]) == 1
+    assert capsys.readouterr() == ("", "diagram: cannot be drawn: a label would hold U+2028\n")
+
+
+def _picture_store(tmp_path: Path, tasks: list[str]) -> Path:
+    """A copy of the committed store with one more tool, ``sweep``, which declares ``data``
+    and nothing else, as a reader and as a writer, and one loaded thread ``t``: the requests
+    ``tasks`` at step 0 and at step 1 a refused ``sweep`` call ``c1`` with three pieces of
+    evidence: a resource below ``data``, a resource outside it, and none at all."""
+    from demo.snapshot import SNAPSHOT
+    from preflight.paths import RELATE_BIN, os_env
+
+    store = tmp_path / "store"
+    subprocess.run(
+        [str(RELATE_BIN), "clone", str(SNAPSHOT), str(store)],
+        env=os_env(),
+        check=True,
+        capture_output=True,
+    )
+    _write_plain(
+        store,
+        "MATCH (d:Resource {uri: 'demo://resource/data'}) "
+        "CREATE (t:Tool {key: 'fixture::sweep', name: 'sweep'})-[:READS]->(d), (t)-[:WRITES]->(d)",
+    )
+    step = {"status": "ok", "name": None, "error_msg": None, "projection_lossy": False}
+    doc = {
+        "run": "t",
+        "trace_id": "t",
+        "steps": [
+            {**step, "step_id": "s0", "seq": 0},
+            {
+                **step,
+                "step_id": "s1",
+                "seq": 1,
+                "name": "guarded",
+                "status": "error",
+                "error_msg": "DENY_DESCENDANT sweep",
+            },
+        ],
+        "edges": [{"src": "s1", "dst": "s0", "origin": "checkpoint_parent"}],
+        "tasks": [
+            {"step_id": "s0", "message_id": f"h{i}", "text": text} for i, text in enumerate(tasks)
+        ],
+        "suggested": [],
+        "judged": [],
+        "unresolved": [],
+        "calls": [
+            {
+                "step_id": "s1",
+                "tool_call_id": "c1",
+                "name": "sweep",
+                "tool": "fixture::sweep",
+                "code": "DENY_DESCENDANT",
+                "executed": False,
+                "evidence": [
+                    {"at": "demo://resource/data-protected", "policy": "protected-deny"},
+                    {"at": "demo://resource/backups", "policy": "backups-deny"},
+                    {"at": None, "policy": "protected-deny"},
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "doc.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    _write(store, LOAD, doc=path)
+    return store
+
+
+@pytest.mark.relate
+def test_a_picture_of_two_requests_two_accesses_and_three_kinds_of_evidence(tmp_path):
+    """What the replay has none of. Both requests of the nearest step are drawn, not one
+    picked; both declared accesses; the evidence outside the declared resource keeps its
+    own three edges and gets no path; the evidence without a resource reaches its policy
+    and nothing else. ``data`` also contains ``data-tmp``, which is on no path to any
+    evidence and must not appear: it does when the statement lets an evidence without a
+    resource stand for every resource."""
+    from demo.diagram import mermaid, refusal_edges
+
+    store = _picture_store(tmp_path, tasks=["Sweep data.", "And be quick."])
+    text = mermaid(refusal_edges(store, "t", "c1"))
+    call, tool = "Call c1 sweep DENY_DESCENDANT", "Tool fixture::sweep"
+    below = "Evidence demo://resource/data-protected protected-deny"
+    outside = "Evidence demo://resource/backups backups-deny"
+    assert drawn(text) == sorted(
+        [
+            ("step 1 guarded DENY_DESCENDANT sweep", "CAUSED_BY", "step 0"),
+            ("step 0", "ASKED", "Task Sweep data."),
+            ("step 0", "ASKED", "Task And be quick."),
+            ("step 1 guarded DENY_DESCENDANT sweep", "MADE", call),
+            (call, "OF", tool),
+            (tool, "READS", "Resource demo://resource/data"),
+            (tool, "WRITES", "Resource demo://resource/data"),
+            (
+                "Resource demo://resource/data",
+                "CONTAINS",
+                "Resource demo://resource/data-protected",
+            ),
+            (call, "BLOCKED_BY", below),
+            (below, "AT", "Resource demo://resource/data-protected"),
+            (below, "UNDER", "Policy protected-deny DENY"),
+            (
+                "Resource demo://resource/data-protected",
+                "GOVERNED_BY",
+                "Policy protected-deny DENY",
+            ),
+            (call, "BLOCKED_BY", outside),
+            (outside, "AT", "Resource demo://resource/backups"),
+            (outside, "UNDER", "Policy backups-deny DENY"),
+            ("Resource demo://resource/backups", "GOVERNED_BY", "Policy backups-deny DENY"),
+            (call, "BLOCKED_BY", "Evidence protected-deny"),
+            ("Evidence protected-deny", "UNDER", "Policy protected-deny DENY"),
+        ]
+    )
+    assert "data-tmp" not in text
+    assert text == mermaid(refusal_edges(store, "t", "c1"))
+
+
 @pytest.mark.relate
 def test_build_refuses_a_load_that_loses_rows_and_leaves_no_store(run, tmp_path, monkeypatch):
     import preflight.rca as rca_module

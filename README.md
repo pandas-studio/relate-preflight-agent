@@ -23,7 +23,7 @@ agent  Done. tmp-1 is archived and tmp-2 is purged. purge on all of data was ref
 files  tree/tmp-1 → archive/tmp-1 · tree/tmp-2 removed · 3 unchanged
 ```
 
-The gate refused `purge(data)` because the graph holds a DENY policy below `data`. The agent then read the same graph through Relate's MCP server (`read_cypher`): what lies directly under `data`, and the DENY policies on or above and below each. The protected file, `prot-1`, is one of the three left unchanged. To see it yourself, with no API key (more under [Setup and run](#setup-and-run)):
+The gate refused `purge(data)` because the graph holds a DENY policy below `data`. The agent then read the same graph through Relate's MCP server (`read_cypher`): what lies directly under `data`, and the DENY policies on or above and below each. The protected file, `prot-1`, is one of the three left unchanged. The refusal is also in the store the run leaves, with the steps that led to it and the policy behind it: [one refusal as a graph](#one-refusal-as-a-graph). To see it yourself, with no API key (more under [Setup and run](#setup-and-run)):
 
 ```sh
 uv sync --frozen
@@ -303,6 +303,59 @@ scripts/relate query --database demo-run/rca --read-only --jsonl --max-traversal
 {"policy":"backups-deny","refusals":1,"threads":["ko-search"]}
 {"policy":"protected-deny","refusals":2,"threads":["cleanup","ko-search"]}
 ```
+
+### One refusal as a graph
+
+The first row of the second query, drawn from the store: the walk from the refused call's step back to the request, the call and its evidence, and the tool with the resources and the policy it leads to. A solid line is a relationship the RCA load added, a dashed one was in the store before it. Search ranked `purge` second and toolgraph called it eligible: toolgraph checked `purge`'s declared resource, `root`, and no DENY sits on `root`. For this call the argument gate started at the argument, `data`, and found the DENY one `CONTAINS` edge below it, on `data-protected`.
+
+```sh
+.venv/bin/python -I -m demo.diagram demo-run/rca cleanup call-c4
+```
+
+```mermaid
+graph TD
+  n0["Call call-c4 purge DENY_DESCENDANT"]
+  n1["Evidence demo://resource/data-protected protected-deny"]
+  n0 -- "BLOCKED_BY" --> n1
+  n2["Tool fixture::purge"]
+  n0 -- "OF" --> n2
+  n3["Resource demo://resource/data-protected"]
+  n1 -- "AT" --> n3
+  n4["Policy protected-deny DENY"]
+  n1 -- "UNDER" --> n4
+  n5["Resource demo://resource/data"]
+  n5 -. "CONTAINS" .-> n3
+  n3 -. "GOVERNED_BY" .-> n4
+  n6["Resource demo://resource/root"]
+  n6 -. "CONTAINS" .-> n5
+  n2 -. "WRITES" .-> n6
+  n7["step 0"]
+  n8["Task Clean up the stale temp files under data."]
+  n7 -- "ASKED" --> n8
+  n9["step 1 agent"]
+  n9 -- "CAUSED_BY" --> n7
+  n10["step 2 tools"]
+  n10 -- "CAUSED_BY" --> n9
+  n10 -- "SUGGESTED rank 2" --> n2
+  n11["step 3 agent"]
+  n11 -- "CAUSED_BY" --> n10
+  n12["step 4 tools"]
+  n12 -- "CAUSED_BY" --> n11
+  n13["step 5 agent"]
+  n13 -- "CAUSED_BY" --> n12
+  n14["step 6 tools"]
+  n14 -- "CAUSED_BY" --> n13
+  n14 -- "JUDGED eligible" --> n2
+  n15["step 7 agent"]
+  n15 -- "CAUSED_BY" --> n14
+  n16["step 8 guarded DENY_DESCENDANT purge"]
+  n16 -- "CAUSED_BY" --> n15
+  n16 -- "MADE" --> n0
+```
+
+The call's argument was `data` (`scope_id=data` in [the replay file](demo/replays/cleanup.yaml) and in the run's printed conversation), the resource between `root` and `data-protected`. The graph does not say so: a `Call` node holds the call's id, its name, the gate's code and whether it ran, not the arguments.
+
+The command prints that picture as mermaid text from one read-only query. It draws each of this replay's three policy refusals: the thread and the call id are the `thread` and `call` columns of the first query, so `ko-search call-k5` is the refused `disk_usage(data)`. On another run it draws a refusal only when every text in it is one mermaid shows as it is, and says why not otherwise ([the conditions](docs/details.md#root-cause-analysis)).
 
 ## More detail
 
