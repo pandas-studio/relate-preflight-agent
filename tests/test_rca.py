@@ -732,6 +732,19 @@ def test_readme_rca_queries_are_this_modules_and_answer_as_shown(run):
 
 
 @pytest.mark.relate
+def test_a_row_with_a_unicode_line_separator_in_a_string_is_one_row():
+    """Relate writes U+2028 and U+0085 inside a JSON string as they are; a row ends at a
+    line feed and nowhere else."""
+    from demo.snapshot import SNAPSHOT
+
+    text = "first\u2028second\u0085third"
+    assert _query(SNAPSHOT, "UNWIND [1, 2] AS n RETURN n, $text AS text", text=text) == [
+        {"n": 1, "text": text},
+        {"n": 2, "text": text},
+    ]
+
+
+@pytest.mark.relate
 def test_the_command_a_replay_prints_for_its_rca_store_answers(run):
     from demo.__main__ import RCA_INSPECT
 

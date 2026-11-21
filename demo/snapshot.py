@@ -93,7 +93,9 @@ def query(store: Path, statement: str) -> list[dict]:
     )
     if out.returncode != 0:
         raise RuntimeError(f"relate query failed ({out.returncode}): {out.stderr.strip()[:500]}")
-    return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+    # a row ends at a line feed only (str.splitlines also cuts at U+2028 and U+0085,
+    # which Relate writes inside a string as they are)
+    return [json.loads(line) for line in out.stdout.split("\n") if line.strip()]
 
 
 def _masked(labels: list[str], props: dict) -> dict:

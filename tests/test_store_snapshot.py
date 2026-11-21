@@ -308,6 +308,17 @@ def _set(store: Path, statement: str) -> None:
     _relate("query", "--database", str(store), statement)
 
 
+def test_query_reads_a_row_with_a_unicode_line_separator_as_one_row():
+    """Relate writes U+2028 and U+0085 inside a JSON string as they are."""
+    from demo.snapshot import query
+
+    rows = query(SNAPSHOT, r"UNWIND [1, 2] AS n RETURN n, 'first\u2028second\u0085third' AS text")
+    assert rows == [
+        {"n": 1, "text": "first\u2028second\u0085third"},
+        {"n": 2, "text": "first\u2028second\u0085third"},
+    ]
+
+
 def test_dump_sees_a_changed_property(tmp_path):
     copy = _writable_copy(tmp_path)
     assert differences(graph_dump(copy), graph_dump(SNAPSHOT)) == []

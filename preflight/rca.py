@@ -250,7 +250,9 @@ def _query(store: Path, statement: str, **params: Any) -> list[dict]:
     )
     if out.returncode != 0:
         raise RcaError(f"relate query: {out.stderr.strip()[:500]}")
-    return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+    # a row ends at a line feed only: Relate writes U+2028 and U+0085 inside a string as
+    # they are, and str.splitlines would cut the row there
+    return [json.loads(line) for line in out.stdout.split("\n") if line.strip()]
 
 
 def shown_unchanged(value: Any) -> bool:
