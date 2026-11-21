@@ -54,7 +54,6 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from preflight.embeddings import DIMENSIONS, FIXTURE_FILE, MODEL, FixtureProvider
 from preflight.paths import RELATE_BIN, REPO, os_env
 
 SNAPSHOT = REPO / "demo" / "store.rl"
@@ -202,6 +201,9 @@ def write(workdir: Path, dest: Path = SNAPSHOT) -> None:
 
 def query_vectors_text() -> str:
     """The whole of ``demo/query-vectors.json``: the two recorded embeddings, as numbers."""
+    # imported here: write and check read no embedding and need none of its dependencies
+    from preflight.embeddings import DIMENSIONS, FIXTURE_FILE, MODEL, FixtureProvider
+
     query, translation = FixtureProvider(FIXTURE_FILE).embed([QUERY, TRANSLATION])
     doc = {
         "model": MODEL,
@@ -223,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["vectors"]:
         write_query_vectors()
-        print(f"wrote {QUERY_VECTORS.relative_to(REPO)} from {FIXTURE_FILE.relative_to(REPO)}")
+        print(f"wrote {QUERY_VECTORS.relative_to(REPO)} from fixtures/embeddings.json")
         return 0
     if len(args) != 2 or args[0] not in ("write", "check"):
         print(

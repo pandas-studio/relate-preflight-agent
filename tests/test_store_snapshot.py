@@ -1,9 +1,11 @@
 """The committed store demo/store.rl: the README's queries, the mask, and its limits.
 
-The README's blocks are run as argument lists, never through a shell. A block's
-output is compared with the README, and the two newest blocks also with rows
-built here from the fixtures, so that a statement and its printed output cannot
-drift together.
+The README's blocks are run as argument lists, never through a shell, and only
+in the two shapes of ``_blocks``: the committed file, read-only, and one
+statement, with nothing fetched but the committed vectors. A block's output is
+compared with the README, and the two newest blocks also with rows built here
+from the fixtures, so that a statement and its printed output cannot drift
+together.
 
 That a fresh replay leaves the same graph is checked in test_replay_e2e.py, on
 the replay that test already runs; demo/snapshot.py says why that comparison is
@@ -52,6 +54,8 @@ QUERY_BLOCK = re.compile(
     re.DOTALL,
 )
 HYBRID, COUNTERFACTUAL = "deny_on_resource", "deny_at_or_above"  # a column only that block has
+_OPEN = ["scripts/relate", "query", "--database", "demo/store.rl", "--read-only", "--jsonl"]
+_VECTORS = ["--fetch-params", "v=demo/query-vectors.json"]
 
 
 def _relate(*args: str) -> subprocess.CompletedProcess:
@@ -95,16 +99,24 @@ def test_dump_refuses_indistinguishable_nodes(tmp_path):
 
 
 def _blocks() -> list[tuple[dict[str, str], list[str], str]]:
-    """Every README query on the committed store: (extra environment, argv, printed rows)."""
-    found = QUERY_BLOCK.findall(README.read_text(encoding="utf-8"))
-    return [
-        ({"RELATE_PREVIEW": "hybrid-search"} if preview else {}, shlex.split(command), expected)
-        for preview, command, expected in found
-    ]
+    """Every README query on the committed store: (extra environment, argv, printed rows).
+
+    The arguments before the statement are exactly ``_OPEN``, and for the block that turns
+    the preview feature on, ``_VECTORS`` too: no other option, file or URL reaches the CLI.
+    """
+    out = []
+    for preview, command, expected in QUERY_BLOCK.findall(README.read_text(encoding="utf-8")):
+        argv = shlex.split(command)
+        assert argv[:-1] == _OPEN + (_VECTORS if preview else []), command
+        out.append(({"RELATE_PREVIEW": "hybrid-search"} if preview else {}, argv, expected))
+    return out
 
 
 def _block(column: str) -> tuple[dict[str, str], list[str]]:
-    [(env, argv, _)] = [b for b in _blocks() if f" AS {column} " in b[1][-1]]
+    """The one block whose statement returns ``column``."""
+    found = [b for b in _blocks() if re.search(rf"\bAS\s+{column}\b", b[1][-1])]
+    assert len(found) == 1, f"{len(found)} README blocks return a column {column}, expected 1"
+    env, argv, _ = found[0]
     return env, argv
 
 
@@ -205,9 +217,11 @@ def test_counterfactual_query_is_the_items_purge_goes_through_and_their_deny():
     assert [{**r, "deny_at_or_above": sorted(r["deny_at_or_above"])} for r in rows] == expected
 
 
-def test_both_queries_ignore_an_allow_policy_and_see_a_deny_on_the_item_itself(tmp_path):
-    """What the committed store cannot show: both its policies are DENY and neither sits on
-    an item. On a copy with an ALLOW on ``root`` and on ``tmp-1`` and a DENY on ``prot-1``."""
+def test_both_queries_on_a_copy_with_what_the_committed_store_lacks(tmp_path):
+    """Both its policies are DENY, neither sits on an item, and every tool declares one
+    access. On a copy with an ALLOW on ``root`` and on ``tmp-1``, a DENY on ``prot-1``
+    itself, and a second access for ``purge``: an ALLOW is not listed, the DENY on the item
+    is, and the ranking still has its five tools, since it is cut before the join."""
     copy = _writable_copy(tmp_path)
     _set(
         copy,
@@ -217,6 +231,11 @@ def test_both_queries_ignore_an_allow_policy_and_see_a_deny_on_the_item_itself(t
         "CREATE (root)-[:GOVERNED_BY]->(:Policy {id: 'root-allow', effect: 'ALLOW'}), "
         "(tmp)-[:GOVERNED_BY]->(:Policy {id: 'tmp-allow', effect: 'ALLOW'}), "
         "(prot)-[:GOVERNED_BY]->(:Policy {id: 'item-deny', effect: 'DENY'})",
+    )
+    _set(
+        copy,
+        "MATCH (t:Tool {key: 'fixture::purge'}), (s:Resource {uri: 'demo://resource/scratch'}) "
+        "CREATE (t)-[:READS]->(s)",
     )
 
     def on_copy(column: str) -> list[dict]:
@@ -229,7 +248,12 @@ def test_both_queries_ignore_an_allow_policy_and_see_a_deny_on_the_item_itself(t
         uri("tmp-1"): [],
         uri("tmp-2"): [],
     }
-    assert on_copy(HYBRID) == _rows(*_block(HYBRID))
+    committed = _rows(*_block(HYBRID))
+    [purge] = [r for r in committed if r["tool"] == "fixture::purge"]
+    second = {**purge, "access": "READS", "resource": uri("scratch")}
+    hybrid = on_copy(HYBRID)
+    assert [r["tool"] for r in hybrid if r != second] == [r["tool"] for r in committed]
+    assert sorted(hybrid, key=json.dumps) == sorted([*committed, second], key=json.dumps)
 
 
 def _writable_copy(tmp_path: Path) -> Path:
