@@ -224,8 +224,10 @@ def write_query_vectors(dest: Path = QUERY_VECTORS) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["vectors"]:
+        from preflight.embeddings import FIXTURE_FILE  # as in query_vectors_text
+
         write_query_vectors()
-        print(f"wrote {QUERY_VECTORS.relative_to(REPO)} from fixtures/embeddings.json")
+        print(f"wrote {QUERY_VECTORS.relative_to(REPO)} from {FIXTURE_FILE.relative_to(REPO)}")
         return 0
     if len(args) != 2 or args[0] not in ("write", "check"):
         print(

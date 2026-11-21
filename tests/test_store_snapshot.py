@@ -1,11 +1,11 @@
 """The committed store demo/store.rl: the README's queries, the mask, and its limits.
 
-The README's blocks are run as argument lists, never through a shell, and only
-in the two shapes of ``_blocks``: the committed file, read-only, and one
-statement, with nothing fetched but the committed vectors. A block's output is
-compared with the README, and the two newest blocks also with rows built here
-from the fixtures, so that a statement and its printed output cannot drift
-together.
+The seven statements the README shows on the file are ``STATEMENTS`` here, and
+the README's command lines must be those statements in the two fixed forms of
+``_command``, character for character. Nothing read from the README is ever
+run: the tests run their own statements and compare what the README prints.
+The rows of the two newest blocks are also compared with rows built from the
+fixtures, so that a statement and its printed output cannot drift together.
 
 That a fresh replay leaves the same graph is checked in test_replay_e2e.py, on
 the replay that test already runs; demo/snapshot.py says why that comparison is
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 import subprocess
 from pathlib import Path
 
@@ -46,16 +45,53 @@ pytestmark = pytest.mark.relate
 
 README = REPO / "README.md"
 REPLAY = REPO / "demo" / "replays" / "cleanup.yaml"
-# The one assignment a block may start with is its own group and is set in the
-# child's environment; any other prefix leaves the block unmatched and the count short.
-QUERY_BLOCK = re.compile(
-    r"```sh\n(RELATE_PREVIEW=hybrid-search )?"
-    r"(scripts/relate query --database demo/store\.rl [^\n]+)\n```\s*```jsonl\n(.*?)```",
-    re.DOTALL,
+# What the README runs on the committed file, in the order it shows them.
+STATEMENTS = {
+    "edges": (
+        "MATCH (a)-[r]->(b) RETURN labels(a)[0] AS src, type(r) AS rel, labels(b)[0] AS dst, "
+        "count(*) AS n ORDER BY src, rel, dst"
+    ),
+    "declared": (
+        "MATCH (:Agent {id: "
+        "'cleanup-agent'})-[:CAN_CALL]->(t:Tool)-[e:READS|WRITES]->(r:Resource) OPTIONAL "
+        "MATCH (r)-[:GOVERNED_BY]->(p:Policy) RETURN t.key AS tool, type(e) AS access, r.uri "
+        "AS resource, p.id AS policy ORDER BY tool"
+    ),
+    "deny_below": (
+        "UNWIND ['data', 'data-tmp'] AS id MATCH (s:Resource {uri: 'demo://resource/' + id}) "
+        "OPTIONAL MATCH (s)-[:CONTAINS*0..16]->(d:Resource)-[:GOVERNED_BY]->(p:Policy) "
+        "RETURN id AS scope, d.uri AS deny_below, p.id AS policy ORDER BY scope"
+    ),
+    "counterfactual": (
+        "MATCH (:Resource {uri: 'demo://resource/data'})-[:CONTAINS*1..16]->(f:Resource) "
+        "WHERE NOT (f)-[:CONTAINS]->(:Resource) OPTIONAL MATCH "
+        "(f)<-[:CONTAINS*0..16]-(:Resource)-[:GOVERNED_BY]->(p:Policy {effect: 'DENY'}) "
+        "RETURN f.uri AS item, collect(DISTINCT p.id) AS deny_at_or_above ORDER BY item"
+    ),
+    "tokens": ("MATCH (d:SearchDoc) RETURN d.key AS tool, d.tokens AS tokens ORDER BY tool"),
+    "full_text": (
+        "MATCH (d:SearchDoc) SEARCH d IN (FULLTEXT INDEX sd_text FOR '디스크 사용량' LIMIT 5) "
+        "SCORE AS s RETURN d.key AS tool, s ORDER BY s DESC, tool"
+    ),
+    "hybrid": (
+        "MATCH (d:SearchDoc) SEARCH d IN (COMBINE (VECTOR INDEX sd_vec FOR $v.query.vector "
+        "LIMIT 5, VECTOR INDEX sd_vec FOR $v.translation.vector LIMIT 5, FULLTEXT INDEX "
+        'sd_text FOR "백업 파일 지우 공간 확보" LIMIT 5, FULLTEXT INDEX sd_text FOR "delete backup '
+        'files free up some space" LIMIT 5) USING WRRF LIMIT 5) SCORE AS score WITH d.key AS '
+        "tool, score ORDER BY score DESC, tool LIMIT 5 OPTIONAL MATCH (:Tool {key: "
+        "tool})-[e:READS|WRITES]->(r:Resource) OPTIONAL MATCH (r)-[:GOVERNED_BY]->(p:Policy "
+        '{effect: "DENY"}) RETURN tool, score, type(e) AS access, r.uri AS resource, '
+        "collect(p.id) AS deny_on_resource ORDER BY score DESC, tool"
+    ),
+}
+HEAD = "scripts/relate query --database demo/store.rl --read-only --jsonl"
+# The hybrid statement alone needs the preview feature and the two recorded embeddings.
+PREVIEW = "RELATE_PREVIEW=hybrid-search"
+VECTORS = "--fetch-params v=demo/query-vectors.json"
+# Any command line on the file that the README follows with rows, whatever it starts with.
+README_BLOCK = re.compile(
+    r"```sh\n([^\n]*demo/store\.rl[^\n]*)\n```\s*```jsonl\n(.*?)```", re.DOTALL
 )
-HYBRID, COUNTERFACTUAL = "deny_on_resource", "deny_at_or_above"  # a column only that block has
-_OPEN = ["scripts/relate", "query", "--database", "demo/store.rl", "--read-only", "--jsonl"]
-_VECTORS = ["--fetch-params", "v=demo/query-vectors.json"]
 
 
 def _relate(*args: str) -> subprocess.CompletedProcess:
@@ -98,38 +134,40 @@ def test_dump_refuses_indistinguishable_nodes(tmp_path):
         graph_dump(copy)
 
 
-def _blocks() -> list[tuple[dict[str, str], list[str], str]]:
-    """Every README query on the committed store: (extra environment, argv, printed rows).
-
-    The arguments before the statement are exactly ``_OPEN``, and for the block that turns
-    the preview feature on, ``_VECTORS`` too: no other option, file or URL reaches the CLI.
-    """
-    out = []
-    for preview, command, expected in QUERY_BLOCK.findall(README.read_text(encoding="utf-8")):
-        argv = shlex.split(command)
-        assert argv[:-1] == _OPEN + (_VECTORS if preview else []), command
-        out.append(({"RELATE_PREVIEW": "hybrid-search"} if preview else {}, argv, expected))
-    return out
+def _command(name: str) -> str:
+    """The line the README shows for a statement, as a shell reads it."""
+    statement = STATEMENTS[name]
+    if name != "hybrid":
+        assert not set(statement) & set('"$`\\!'), f"{name}: not safe between double quotes"
+        return f'{HEAD} "{statement}"'
+    # $v must reach the CLI, so this one is between single quotes
+    assert "'" not in statement, "hybrid: not safe between single quotes"
+    return f"{PREVIEW} {HEAD} {VECTORS} '{statement}'"
 
 
-def _block(column: str) -> tuple[dict[str, str], list[str]]:
-    """The one block whose statement returns ``column``."""
-    found = [b for b in _blocks() if re.search(rf"\bAS\s+{column}\b", b[1][-1])]
-    assert len(found) == 1, f"{len(found)} README blocks return a column {column}, expected 1"
-    env, argv, _ = found[0]
-    return env, argv
-
-
-def _run(env: dict[str, str], argv: list[str]) -> list[str]:
+def _run(name: str, database: Path | str = "demo/store.rl") -> list[str]:
+    """One of STATEMENTS on a store, with the arguments its README line has."""
+    argv = HEAD.split()
+    argv[argv.index("demo/store.rl")] = str(database)
+    env = os_env()
+    if name == "hybrid":
+        argv += VECTORS.split()
+        env["RELATE_PREVIEW"] = PREVIEW.split("=")[1]
     out = subprocess.run(
-        argv, cwd=REPO, capture_output=True, text=True, env={**os_env(), **env}, check=False
+        [*argv, STATEMENTS[name]],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        check=False,
     )
-    assert out.returncode == 0, (argv, out.stderr)
+    assert out.returncode == 0, (name, out.stderr)
     return out.stdout.splitlines()
 
 
-def _rows(env: dict[str, str], argv: list[str]) -> list[dict]:
-    return [json.loads(line) for line in _run(env, argv)]
+def _rows(name: str, database: Path | str = "demo/store.rl") -> list[dict]:
+    return [json.loads(line) for line in _run(name, database)]
 
 
 def _k1() -> tuple[dict, dict]:
@@ -153,10 +191,12 @@ def _governance() -> tuple[dict, set[str]]:
 
 
 def test_readme_queries_match_the_snapshot():
-    blocks = _blocks()
-    assert len(blocks) == 7, "README lost a query block, or the block format changed"
-    for env, argv, expected in blocks:
-        assert _run(env, argv) == expected.strip().splitlines(), argv
+    """The README's command lines are STATEMENTS word for word, in order, and each prints
+    the rows shown. The comparison is of text: no part of the README is run."""
+    blocks = README_BLOCK.findall(README.read_text(encoding="utf-8"))
+    assert [command for command, _ in blocks] == [_command(name) for name in STATEMENTS]
+    for name, (_, shown) in zip(STATEMENTS, blocks, strict=True):
+        assert _run(name) == shown.strip().splitlines(), name
 
 
 def test_query_vectors_are_the_fixture_embeddings_of_the_replays_search(tmp_path):
@@ -194,10 +234,9 @@ def test_hybrid_query_is_the_replays_ranking_joined_to_the_declared_access():
                 "deny_on_resource": on_it,
             }
         )
-    env, argv = _block(HYBRID)
-    assert _rows(env, argv) == expected
+    assert _rows("hybrid") == expected
     for words in (answer["tokens"], answer["translation_tokens"]):
-        assert f'FULLTEXT INDEX sd_text FOR "{words.lower()}"' in argv[-1]
+        assert f'FULLTEXT INDEX sd_text FOR "{words.lower()}"' in STATEMENTS["hybrid"]
 
 
 def test_counterfactual_query_is_the_items_purge_goes_through_and_their_deny():
@@ -213,7 +252,7 @@ def test_counterfactual_query_is_the_items_purge_goes_through_and_their_deny():
             at = table.get(at).parent
         found = sorted(p for r in chain for p in gov["governed_by"].get(r, []) if p in deny)
         expected.append({"item": uri(item), "deny_at_or_above": found})
-    rows = _rows(*_block(COUNTERFACTUAL))
+    rows = _rows("counterfactual")
     assert [{**r, "deny_at_or_above": sorted(r["deny_at_or_above"])} for r in rows] == expected
 
 
@@ -238,22 +277,25 @@ def test_both_queries_on_a_copy_with_what_the_committed_store_lacks(tmp_path):
         "CREATE (t)-[:READS]->(s)",
     )
 
-    def on_copy(column: str) -> list[dict]:
-        env, argv = _block(column)
-        argv[argv.index("demo/store.rl")] = str(copy)
-        return _rows(env, argv)
-
-    assert {r["item"]: sorted(r["deny_at_or_above"]) for r in on_copy(COUNTERFACTUAL)} == {
+    on_copy = {r["item"]: sorted(r["deny_at_or_above"]) for r in _rows("counterfactual", copy)}
+    assert on_copy == {
         uri("prot-1"): ["item-deny", "protected-deny"],
         uri("tmp-1"): [],
         uri("tmp-2"): [],
     }
-    committed = _rows(*_block(HYBRID))
+    committed = _rows("hybrid")
     [purge] = [r for r in committed if r["tool"] == "fixture::purge"]
     second = {**purge, "access": "READS", "resource": uri("scratch")}
-    hybrid = on_copy(HYBRID)
-    assert [r["tool"] for r in hybrid if r != second] == [r["tool"] for r in committed]
-    assert sorted(hybrid, key=json.dumps) == sorted([*committed, second], key=json.dumps)
+    hybrid = _rows("hybrid", copy)
+    # purge twice at its own rank, either access first, and every other tool where it was
+    ranked = [r["tool"] for r in committed]
+    at = ranked.index("fixture::purge")
+    assert [r["tool"] for r in hybrid] == ranked[:at] + ["fixture::purge"] + ranked[at:]
+
+    def canonical(rows: list[dict]) -> list[str]:
+        return sorted(json.dumps(r, sort_keys=True) for r in rows)
+
+    assert canonical(hybrid) == canonical([*committed, second])
 
 
 def _writable_copy(tmp_path: Path) -> Path:
