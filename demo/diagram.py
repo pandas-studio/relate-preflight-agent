@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         text = mermaid(refusal_edges(Path(args[0]), args[1], args[2]))
     except RcaError as exc:
-        print("diagram: " + " ".join(str(exc).split()), file=sys.stderr)
+        print("diagram: " + " ".join(str(exc).splitlines()), file=sys.stderr)
         return 1
     print(text)
     return 0

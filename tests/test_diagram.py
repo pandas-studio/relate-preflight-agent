@@ -90,7 +90,7 @@ graph TD
 def test_rows_become_one_line_per_node_and_edge():
     """Solid for what the RCA load wrote, dashed for what the store held before; a node is
     declared where it first appears; properties that are not drawn are not looked at."""
-    assert mermaid(ROWS).splitlines() == TEXT.splitlines()
+    assert mermaid(ROWS).split("\n") == TEXT.split("\n")
 
 
 def test_the_text_does_not_depend_on_the_order_of_the_rows():
@@ -230,11 +230,12 @@ def test_main_prints_the_picture_or_one_line_of_why_not(monkeypatch, capsys):
     assert capsys.readouterr() == (TEXT + "\n", "")
 
     def refuse(rca, thread, call):
-        raise RcaError("relate query: first line\nsecond line")
+        raise RcaError("relate query: first  line\nsecond line")
 
     monkeypatch.setattr(diagram, "refusal_edges", refuse)
     assert main(["rca", "t", "c1"]) == 1
-    assert capsys.readouterr() == ("", "diagram: relate query: first line second line\n")
+    # one line, and the two spaces stay: they may stand inside a quoted thread or call id
+    assert capsys.readouterr() == ("", "diagram: relate query: first  line second line\n")
 
     for argv in ([], ["rca"], ["rca", "t"], ["rca", "t", "c1", "more"]):
         assert main(argv) == 2

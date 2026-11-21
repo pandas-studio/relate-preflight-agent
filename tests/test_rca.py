@@ -881,7 +881,7 @@ _EDGE_LINE = re.compile(r'  (n\d+) (-- "[^"]*" -->|-\. "[^"]*" \.->) (n\d+)')
 def drawn(text: str) -> list[tuple[str, str, str]]:
     """The edges a mermaid text draws, as (source, edge, target), sorted: read back from the
     text itself, so that an edge the renderer drops or redraws is missed here."""
-    head, *lines = text.splitlines()
+    head, *lines = text.split("\n")  # not splitlines: U+2028 is no line end here
     assert head == "graph TD"
     names: dict[str, str] = {}
     edges = []
@@ -942,7 +942,7 @@ def test_readme_picture_is_what_the_command_prints_on_a_fresh_replay(run, capsys
     [(command, block)] = README_PICTURE.findall(section)
     assert command == PICTURE_COMMAND
     text = mermaid(refusal_edges(run.rca, "cleanup", "call-c4"))
-    assert block.splitlines() == text.splitlines()
+    assert block == text
     assert main([str(run.rca), "cleanup", "call-c4"]) == 0
     assert capsys.readouterr() == (text + "\n", "")
 
