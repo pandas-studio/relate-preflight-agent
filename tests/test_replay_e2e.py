@@ -72,7 +72,10 @@ def test_replay_passes(tmp_path, monkeypatch, capsys):
     # (README: Where the data lives). This run has its own password, approval key and
     # work directory, and in CI its own machine and user, so this is also the check
     # that the file holds none of those (demo/snapshot.py).
-    assert differences(graph_dump(tmp_path / "run" / "store"), graph_dump(SNAPSHOT)) == []
+    assert differences(graph_dump(tmp_path / "run" / "store"), graph_dump(SNAPSHOT)) == [], (
+        "demo/store.rl is not what a replay leaves now; after a new scripts/replay --workdir DIR: "
+        ".venv/bin/python -I -m demo.snapshot write DIR, then ... vectors (demo/snapshot.py)"
+    )
 
 
 def _stories(lines: list[str]) -> dict[str, list[str]]:

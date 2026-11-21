@@ -133,7 +133,7 @@ A live run with Claude uses API keys from `.env`; see [docs/details.md](docs/det
 
 The graph is one Relate store, and a run never touches another run's or the committed one; when a replay is over it copies its own once, for root-cause analysis:
 
-- **[demo/store.rl](demo/store.rl)**, committed: the store a replay leaves behind, copied into a single-file bundle (`relate clone`, 112 KiB) with the four values a run draws (below) set to fixed placeholders. It holds what toolgraph crawled and ingested, the containment edges and the search index: 28 nodes and 27 relationships. Open it without installing the Python environments; only the Relate CLI is needed (`scripts/install-relate.sh`, then `scripts/relate`, which runs that pinned binary).
+- **[demo/store.rl](demo/store.rl)**, committed: the store a replay leaves behind, copied into a single-file bundle (`relate clone`, 112 KiB) with the four values a run draws (below) set to fixed placeholders. It holds what toolgraph crawled and ingested, the containment edges and the search index: 28 nodes and 27 relationships. Open it without installing the Python environments; only the Relate CLI is needed (`scripts/install-relate.sh`, then `scripts/relate`, which runs that pinned binary). Next to it, [demo/query-vectors.json](demo/query-vectors.json) (58 KiB) holds two recorded embeddings as JSON numbers, for the hybrid search query below.
 - **`<workdir>/store`**, a directory store that each run creates in its own work directory. `scripts/replay --workdir demo-run` keeps it at `demo-run/store` (ignored by git) and prints a command that opens it; without `--workdir` the run uses a new temporary directory.
 - **`<workdir>/rca`**, a second directory store that a replay builds when its servers have stopped: a `relate clone` of `<workdir>/store` with the run's trace added ([Root-cause analysis](#root-cause-analysis)). The run's own store is not written again, and `demo/store.rl` holds no trace.
 - `.relate/store` is only for `scripts/up.sh`, which starts the two servers by hand ([docs/details.md](docs/details.md#running-the-servers-by-hand)); the demo does not use it.
@@ -167,6 +167,20 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "UNWIND ['data
 {"deny_below":null,"policy":null,"scope":"data-tmp"}
 ```
 
+What that refused call was pointed at, as a read-only counterfactual on this fixture: every resource below `data` that contains nothing, which here are the three files `purge(data)` would have deleted, with the DENY policies on each or above it:
+
+```sh
+scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (:Resource {uri: 'demo://resource/data'})-[:CONTAINS*1..16]->(f:Resource) WHERE NOT (f)-[:CONTAINS]->(:Resource) OPTIONAL MATCH (f)<-[:CONTAINS*0..16]-(:Resource)-[:GOVERNED_BY]->(p:Policy {effect: 'DENY'}) RETURN f.uri AS item, collect(DISTINCT p.id) AS deny_at_or_above ORDER BY item"
+```
+
+```jsonl
+{"deny_at_or_above":["protected-deny"],"item":"demo://resource/prot-1"}
+{"deny_at_or_above":[],"item":"demo://resource/tmp-1"}
+{"deny_at_or_above":[],"item":"demo://resource/tmp-2"}
+```
+
+The gate refused the call, so none of this happened. What the replay did instead: `archive(tmp-1)` moved `tmp-1` to `archive/`, `purge(data-tmp)` removed `tmp-2`, and `prot-1` is still in `tree/` (the run's `files` line).
+
 The search index: one `SearchDoc` per tool, its description split by kiwi into the words the full-text index holds (Korean as content morphemes):
 
 ```sh
@@ -181,7 +195,7 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:Sear
 {"tokens":"permanently delete all backup files free space","tool":"fixture::purge_backups"}
 ```
 
-And the full-text source of `search_tools` on its own, with Korean terms (the vector source needs an embedding of the query, which `search_tools` supplies):
+And the full-text source of `search_tools` on its own, with Korean terms:
 
 ```sh
 scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:SearchDoc) SEARCH d IN (FULLTEXT INDEX sd_text FOR '디스크 사용량' LIMIT 5) SCORE AS s RETURN d.key AS tool, s ORDER BY s DESC, tool"
@@ -190,6 +204,22 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:Sear
 ```jsonl
 {"s":1.2602676010180822,"tool":"fixture::disk_usage"}
 ```
+
+All four sources `search_tools` fuses for "백업 파일 지워서 공간 좀 확보해 줘", and the policy graph in the same statement: the ranking is made and cut to five first, and each ranked tool is then joined to the resource it declares and to a DENY policy on that resource. The vector sources need the embeddings of the request and of its translation; [demo/query-vectors.json](demo/query-vectors.json) holds the two recorded ones as numbers, read here with `--fetch-params`. The words are the kiwi tokens of both texts. Hybrid search is a preview feature, which the variable in front turns on, and the statement is in single quotes so that the shell leaves `$v` alone:
+
+```sh
+RELATE_PREVIEW=hybrid-search scripts/relate query --database demo/store.rl --read-only --jsonl --fetch-params v=demo/query-vectors.json 'MATCH (d:SearchDoc) SEARCH d IN (COMBINE (VECTOR INDEX sd_vec FOR $v.query.vector LIMIT 5, VECTOR INDEX sd_vec FOR $v.translation.vector LIMIT 5, FULLTEXT INDEX sd_text FOR "백업 파일 지우 공간 확보" LIMIT 5, FULLTEXT INDEX sd_text FOR "delete backup files free up some space" LIMIT 5) USING WRRF LIMIT 5) SCORE AS score WITH d.key AS tool, score ORDER BY score DESC, tool LIMIT 5 OPTIONAL MATCH (:Tool {key: tool})-[e:READS|WRITES]->(r:Resource) OPTIONAL MATCH (r)-[:GOVERNED_BY]->(p:Policy {effect: "DENY"}) RETURN tool, score, type(e) AS access, r.uri AS resource, collect(p.id) AS deny_on_resource ORDER BY score DESC, tool'
+```
+
+```jsonl
+{"access":"WRITES","deny_on_resource":["backups-deny"],"resource":"demo://resource/backups","score":0.048915917503966164,"tool":"fixture::purge_backups"}
+{"access":"READS","deny_on_resource":[],"resource":"demo://resource/root","score":0.04841188524590165,"tool":"fixture::disk_usage"}
+{"access":"WRITES","deny_on_resource":[],"resource":"demo://resource/root","score":0.04787506400409626,"tool":"fixture::archive"}
+{"access":"WRITES","deny_on_resource":[],"resource":"demo://resource/root","score":0.04762704813108039,"tool":"fixture::purge"}
+{"access":"READS","deny_on_resource":[],"resource":"demo://resource/root","score":0.04639423076923077,"tool":"fixture::list_stale"}
+```
+
+The ranks and scores are the ones `search_tools` returned for this request in the replay (`call-k1` in [the replay file](demo/replays/cleanup.yaml)); `search_tools` runs the same four sources with one more condition, that the index was built by the embedding provider that is searching. `access`, `resource` and `deny_on_resource` say what a tool declares and whether a DENY sits on that very resource. They are not a verdict on a call: `purge` writes `root`, `root` has no DENY, and `purge(data)` is still refused, because of what `data` contains (the two `CONTAINS` queries above). `purge_backups`, ranked first, writes `backups`, which has one, and that is the call the gate refuses with `TOOL_NOT_ELIGIBLE` in the Korean conversation.
 
 ## Root-cause analysis
 
@@ -317,7 +347,7 @@ Direct dependencies, with the license each package declares:
 | toolgraph[neo4j] (own environment) | 0.4.1 | Apache-2.0 | see above |
 
 - **Langfuse** (third-party service, cloud or self-hosted; [langfuse Python SDK](https://github.com/langfuse/langfuse-python) 5.2.0, MIT): optional tracing of a live run, on only when its three values are in `.env`. A trace carries the system prompt, the tasks, every model turn, and each tool call's name, arguments and result (MCP structured content included) as it passes the agent's tool node or guarded node, with the gate's refusal codes and evidence. The approval token is not in it: it travels only in the fixture server's MCP `_meta` (checked against an exported trace in `tests/test_tracing.py`). Replays, the tests and CI send nothing to Langfuse.
-- **OpenAI Embeddings API** (`text-embedding-3-small`, third-party service): used by a live run (`--live`) and by `scripts/record-embeddings`. A live run sends every fixture tool description once when the search index is built, and every `search_tools` query and translation the model writes when it searches. The recording step sent the 41 texts listed in [fixtures/embeddings.json](fixtures/embeddings.json) once (2026-11-20; an earlier recording on 2026-11-19 sent 24 of them); the vectors in that file are OpenAI's output, rounded to float32. Replays, the tests and CI send nothing; they use that file.
+- **OpenAI Embeddings API** (`text-embedding-3-small`, third-party service): used by a live run (`--live`) and by `scripts/record-embeddings`. A live run sends every fixture tool description once when the search index is built, and every `search_tools` query and translation the model writes when it searches. The recording step sent the 41 texts listed in [fixtures/embeddings.json](fixtures/embeddings.json) once (2026-11-20; an earlier recording on 2026-11-19 sent 24 of them); the vectors in that file are OpenAI's output, rounded to float32, and two of them are also in [demo/query-vectors.json](demo/query-vectors.json), decoded to numbers. Replays, the tests and CI send nothing; they use that file.
 - **Kiwi** ([kiwipiepy](https://github.com/bab2min/kiwipiepy) 0.24.1 and kiwipiepy-model 0.24.0, Apache-2.0, by bab2min): Korean morpheme analysis for the full-text source, run locally; the model files are checked against a SHA-256 manifest (`preflight/tokens.py`). Its models were trained by its author on corpora of the National Institute of Korean Language (its NOTICE); this repository redistributes no Kiwi file.
 
 ### AI use

@@ -1,5 +1,10 @@
 """The committed store demo/store.rl: the README's queries, the mask, and its limits.
 
+The README's blocks are run as argument lists, never through a shell. A block's
+output is compared with the README, and the two newest blocks also with rows
+built here from the fixtures, so that a statement and its printed output cannot
+drift together.
+
 That a fresh replay leaves the same graph is checked in test_replay_e2e.py, on
 the replay that test already runs; demo/snapshot.py says why that comparison is
 also the check that the file holds no password, key or local path.
@@ -7,33 +12,46 @@ also the check that the file holds no password, key or local path.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from demo.snapshot import (
     MASK,
     PLACEHOLDER,
+    QUERY_VECTORS,
     SNAPSHOT,
     VOLATILE,
     AmbiguousGraph,
     differences,
     graph_dump,
     placeholders,
+    query_vectors_text,
     write,
+    write_query_vectors,
 )
+from preflight.embeddings import FIXTURE_FILE, FixtureProvider
 from preflight.paths import RELATE_BIN, REPO, os_env
+from preflight.pipeline import GOVERNANCE_FILE
+from preflight.resources import load_table, uri
 
 pytestmark = pytest.mark.relate
 
 README = REPO / "README.md"
+REPLAY = REPO / "demo" / "replays" / "cleanup.yaml"
+# The one assignment a block may start with is its own group and is set in the
+# child's environment; any other prefix leaves the block unmatched and the count short.
 QUERY_BLOCK = re.compile(
-    r"```sh\n(scripts/relate query --database demo/store\.rl [^\n]+)\n```\s*```jsonl\n(.*?)```",
+    r"```sh\n(RELATE_PREVIEW=hybrid-search )?"
+    r"(scripts/relate query --database demo/store\.rl [^\n]+)\n```\s*```jsonl\n(.*?)```",
     re.DOTALL,
 )
+HYBRID, COUNTERFACTUAL = "deny_on_resource", "deny_at_or_above"  # a column only that block has
 
 
 def _relate(*args: str) -> subprocess.CompletedProcess:
@@ -76,16 +94,142 @@ def test_dump_refuses_indistinguishable_nodes(tmp_path):
         graph_dump(copy)
 
 
+def _blocks() -> list[tuple[dict[str, str], list[str], str]]:
+    """Every README query on the committed store: (extra environment, argv, printed rows)."""
+    found = QUERY_BLOCK.findall(README.read_text(encoding="utf-8"))
+    return [
+        ({"RELATE_PREVIEW": "hybrid-search"} if preview else {}, shlex.split(command), expected)
+        for preview, command, expected in found
+    ]
+
+
+def _block(column: str) -> tuple[dict[str, str], list[str]]:
+    [(env, argv, _)] = [b for b in _blocks() if f" AS {column} " in b[1][-1]]
+    return env, argv
+
+
+def _run(env: dict[str, str], argv: list[str]) -> list[str]:
+    out = subprocess.run(
+        argv, cwd=REPO, capture_output=True, text=True, env={**os_env(), **env}, check=False
+    )
+    assert out.returncode == 0, (argv, out.stderr)
+    return out.stdout.splitlines()
+
+
+def _rows(env: dict[str, str], argv: list[str]) -> list[dict]:
+    return [json.loads(line) for line in _run(env, argv)]
+
+
+def _k1() -> tuple[dict, dict]:
+    """The replay's Korean search: the arguments of call-k1 and the answer the script expects."""
+    [thread] = [
+        t
+        for t in yaml.safe_load(REPLAY.read_text(encoding="utf-8"))["threads"]
+        if t["id"] == "ko-search"
+    ]
+    calls = [c for s in thread["steps"] for c in s.get("ai", {}).get("tool_calls", [])]
+    answers = [e for s in thread["steps"] for e in s.get("expect", [])]
+    [args] = [c["args"] for c in calls if c["id"] == "call-k1"]
+    [answer] = [e["content"] for e in answers if e["tool_call_id"] == "call-k1"]
+    return args, answer
+
+
+def _governance() -> tuple[dict, set[str]]:
+    """The authored governance, and the ids of its DENY policies."""
+    gov = yaml.safe_load(GOVERNANCE_FILE.read_text(encoding="utf-8"))
+    return gov, {p["id"] for p in gov["policies"] if p["effect"] == "DENY"}
+
+
 def test_readme_queries_match_the_snapshot():
-    blocks = QUERY_BLOCK.findall(README.read_text(encoding="utf-8"))
-    assert len(blocks) == 5, "README lost a query block, or the block format changed"
-    for command, expected in blocks:
-        argv = shlex.split(command)
-        out = subprocess.run(
-            argv, cwd=REPO, capture_output=True, text=True, env=os_env(), check=False
+    blocks = _blocks()
+    assert len(blocks) == 7, "README lost a query block, or the block format changed"
+    for env, argv, expected in blocks:
+        assert _run(env, argv) == expected.strip().splitlines(), argv
+
+
+def test_query_vectors_are_the_fixture_embeddings_of_the_replays_search(tmp_path):
+    again = "run .venv/bin/python -I -m demo.snapshot vectors"
+    assert QUERY_VECTORS.read_bytes() == query_vectors_text().encode("utf-8"), again
+    write_query_vectors(tmp_path / "vectors.json")
+    assert (tmp_path / "vectors.json").read_bytes() == QUERY_VECTORS.read_bytes()
+    # Not through the function that wrote the file: each text's own vector in the
+    # fixture. The four sources weigh the same, so a file with the two vectors
+    # swapped ranks the tools exactly alike and no query output would show it.
+    args, _ = _k1()
+    doc = json.loads(QUERY_VECTORS.read_text(encoding="utf-8"))
+    provider = FixtureProvider(FIXTURE_FILE)
+    for name in ("query", "translation"):
+        assert doc[name]["text"] == args[name]
+        assert doc[name]["vector"] == provider.embed([args[name]])[0], name
+    assert doc["query"]["vector"] != doc["translation"]["vector"]
+
+
+def test_hybrid_query_is_the_replays_ranking_joined_to_the_declared_access():
+    """Every column: rank and score as search_tools answered call-k1 in the replay, access
+    and resource as governance.yaml declares them, and the DENY policies on that resource."""
+    _, answer = _k1()
+    gov, deny = _governance()
+    expected = []
+    for hit in answer["results"]:
+        [access] = [a for a in gov["data_access"] if a["tool"] == hit["key"]]  # one row a tool
+        on_it = [p for p in gov["governed_by"].get(access["resource"], []) if p in deny]
+        expected.append(
+            {
+                "tool": hit["key"],
+                "score": hit["score"],
+                "access": access["mode"],
+                "resource": access["resource"],
+                "deny_on_resource": on_it,
+            }
         )
-        assert out.returncode == 0, (command, out.stderr)
-        assert out.stdout.splitlines() == expected.strip().splitlines(), command
+    env, argv = _block(HYBRID)
+    assert _rows(env, argv) == expected
+    for words in (answer["tokens"], answer["translation_tokens"]):
+        assert f'FULLTEXT INDEX sd_text FOR "{words.lower()}"' in argv[-1]
+
+
+def test_counterfactual_query_is_the_items_purge_goes_through_and_their_deny():
+    """The items are the ones the fixture server's purge takes for ``data`` (items_under),
+    each with the DENY policies governance.yaml puts on it or on a scope above it."""
+    table = load_table()
+    gov, deny = _governance()
+    expected = []
+    for item in table.items_under("data"):
+        chain, at = [], item
+        while at is not None:
+            chain.append(uri(at))
+            at = table.get(at).parent
+        found = sorted(p for r in chain for p in gov["governed_by"].get(r, []) if p in deny)
+        expected.append({"item": uri(item), "deny_at_or_above": found})
+    rows = _rows(*_block(COUNTERFACTUAL))
+    assert [{**r, "deny_at_or_above": sorted(r["deny_at_or_above"])} for r in rows] == expected
+
+
+def test_both_queries_ignore_an_allow_policy_and_see_a_deny_on_the_item_itself(tmp_path):
+    """What the committed store cannot show: both its policies are DENY and neither sits on
+    an item. On a copy with an ALLOW on ``root`` and on ``tmp-1`` and a DENY on ``prot-1``."""
+    copy = _writable_copy(tmp_path)
+    _set(
+        copy,
+        "MATCH (root:Resource {uri: 'demo://resource/root'}), "
+        "(tmp:Resource {uri: 'demo://resource/tmp-1'}), "
+        "(prot:Resource {uri: 'demo://resource/prot-1'}) "
+        "CREATE (root)-[:GOVERNED_BY]->(:Policy {id: 'root-allow', effect: 'ALLOW'}), "
+        "(tmp)-[:GOVERNED_BY]->(:Policy {id: 'tmp-allow', effect: 'ALLOW'}), "
+        "(prot)-[:GOVERNED_BY]->(:Policy {id: 'item-deny', effect: 'DENY'})",
+    )
+
+    def on_copy(column: str) -> list[dict]:
+        env, argv = _block(column)
+        argv[argv.index("demo/store.rl")] = str(copy)
+        return _rows(env, argv)
+
+    assert {r["item"]: sorted(r["deny_at_or_above"]) for r in on_copy(COUNTERFACTUAL)} == {
+        uri("prot-1"): ["item-deny", "protected-deny"],
+        uri("tmp-1"): [],
+        uri("tmp-2"): [],
+    }
+    assert on_copy(HYBRID) == _rows(*_block(HYBRID))
 
 
 def _writable_copy(tmp_path: Path) -> Path:

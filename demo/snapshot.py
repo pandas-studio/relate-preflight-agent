@@ -2,6 +2,7 @@
 
     .venv/bin/python -I -m demo.snapshot write <workdir>   # copy <workdir>/store over demo/store.rl
     .venv/bin/python -I -m demo.snapshot check <workdir>   # exit 1 unless the two graphs match
+    .venv/bin/python -I -m demo.snapshot vectors           # write demo/query-vectors.json
 
 ``<workdir>`` is the work directory of a finished replay (``scripts/replay
 --workdir DIR``). The copy is ``relate clone`` into a single-file bundle of the
@@ -28,6 +29,19 @@ of those, in any encoding, differs and fails the comparison. Lists of path or
 secret patterns were tried first and dropped: each review round found another
 form they missed, and a shape check of the four values let a key pass as a
 UUID plus a hex id.
+
+``demo/query-vectors.json`` is the second committed file: the two embeddings a
+hybrid search on the store needs as JSON numbers, which the Relate CLI can read
+with ``--fetch-params`` (README: Where the data lives). ``vectors`` writes it
+from ``fixtures/embeddings.json`` alone and takes no work directory.
+
+Both files follow the embedding fixture. After it is recorded again, in this
+order: a new ``scripts/replay --workdir DIR``, ``write DIR``, ``vectors``.
+``write`` copies whatever store it is given, and ``check`` compares the file
+with that same store, so neither notices a work directory from before the
+recording; the tests do, each file against the current fixture
+(tests/test_replay_e2e.py for the store, tests/test_store_snapshot.py for the
+vectors).
 """
 
 from __future__ import annotations
@@ -40,9 +54,15 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from preflight.embeddings import DIMENSIONS, FIXTURE_FILE, MODEL, FixtureProvider
 from preflight.paths import RELATE_BIN, REPO, os_env
 
 SNAPSHOT = REPO / "demo" / "store.rl"
+QUERY_VECTORS = REPO / "demo" / "query-vectors.json"
+# The Korean request of the replay's ko-search conversation and the translation
+# its model turn passes to search_tools (demo/replays/cleanup.yaml, call-k1).
+QUERY = "백업 파일 지워서 공간 좀 확보해 줘"
+TRANSLATION = "delete the backup files to free up some space"
 
 # (label, property) pairs that differ between two replays of the same file, and
 # the constant each is replaced with in the committed file. One node carries each.
@@ -180,10 +200,37 @@ def write(workdir: Path, dest: Path = SNAPSHOT) -> None:
         os.replace(staged, dest)
 
 
+def query_vectors_text() -> str:
+    """The whole of ``demo/query-vectors.json``: the two recorded embeddings, as numbers."""
+    query, translation = FixtureProvider(FIXTURE_FILE).embed([QUERY, TRANSLATION])
+    doc = {
+        "model": MODEL,
+        "dimensions": DIMENSIONS,
+        "query": {"text": QUERY, "vector": query},
+        "translation": {"text": TRANSLATION, "vector": translation},
+    }
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def write_query_vectors(dest: Path = QUERY_VECTORS) -> None:
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        staged = Path(tmp) / dest.name
+        staged.write_text(query_vectors_text(), encoding="utf-8")
+        os.replace(staged, dest)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["vectors"]:
+        write_query_vectors()
+        print(f"wrote {QUERY_VECTORS.relative_to(REPO)} from {FIXTURE_FILE.relative_to(REPO)}")
+        return 0
     if len(args) != 2 or args[0] not in ("write", "check"):
-        print("usage: python -I -m demo.snapshot write|check <replay workdir>", file=sys.stderr)
+        print(
+            "usage: python -I -m demo.snapshot write|check <replay workdir>\n"
+            "       python -I -m demo.snapshot vectors",
+            file=sys.stderr,
+        )
         return 2
     workdir = Path(args[1])
     if args[0] == "write":
