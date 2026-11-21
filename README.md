@@ -15,7 +15,7 @@ Right before the call, toolgraph is asked again, and a changed graph generation 
 
 The agent finds its tools in the same store, in Korean or English: `search_tools` runs Relate's hybrid search (a vector index and a full-text index fused with `COMBINE … USING WRRF`) over the request and a translation the model writes, so "백업 파일 지워서 공간 좀 확보해 줘" (free up space by deleting backup files) ranks `purge_backups` first although that tool is described in English.
 
-Afterwards the graph also answers why the agent did not do something. A run's trace (which step led to which, the request, what search and toolgraph said, each call and the gate's answer) is written next to the policy graph, so Cypher queries on one store walk from a refused call back to the request it served, and across to the resource and policy that blocked it ([Root-cause analysis](#root-cause-analysis)).
+Afterwards the graph also answers why the agent did not do something. A run's trace (which step led to which, the request, what search and toolgraph said, each call and the gate's answer) is written next to the policy graph, so Cypher queries on one store walk from a call a policy refused back to the request it served, and across to the resource and policy that blocked it ([Root-cause analysis](#root-cause-analysis)).
 
 ## How it uses Relate
 
@@ -40,7 +40,7 @@ graph LR
   SearchDoc -. "key = tool key" .-> Tool
 ```
 
-Every edge in the committed store, counted:
+Every edge in the committed store, counted (this and the other queries on `demo/store.rl` need only the Relate CLI: run `scripts/install-relate.sh` from [Setup and run](#setup-and-run) first):
 
 ```sh
 scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (a)-[r]->(b) RETURN labels(a)[0] AS src, type(r) AS rel, labels(b)[0] AS dst, count(*) AS n ORDER BY src, rel, dst"
@@ -216,7 +216,7 @@ scripts/relate query --database demo-run/rca --read-only --jsonl --max-traversal
 {"at":null,"call":"call-m2","code":"MULTI_CALL","name":"read_cypher","policy":null,"step":2,"thread":"multi-call"}
 ```
 
-For each policy refusal, one walk back along `CAUSED_BY` to the nearest request, with the best rank search gave the tool between that request and the refusal, and every answer toolgraph's eligibility check gave about the tool in the same stretch. The Korean conversation has two requests, and each refusal gets its own:
+For each policy refusal, one walk back along `CAUSED_BY` to the nearest request, with the best rank search gave the tool between that request and the refusal, and the distinct eligibility values and reasons toolgraph gave for the tool in the same stretch. The Korean conversation has two requests, and each refusal gets its own:
 
 ```sh
 scripts/relate query --database demo-run/rca --read-only --jsonl --max-traversal-depth 32 "MATCH (run:Run)<-[:IN_RUN]-(s:Step)-[:MADE]->(c:Call)-[:OF]->(t:Tool) WHERE (c)-[:BLOCKED_BY]->(:Evidence) MATCH path = (s)-[:CAUSED_BY*1..32]->(:Step)-[:ASKED]->(task:Task) WITH run, s, c, t, task, length(path) AS hops ORDER BY hops WITH run, s, c, t, collect(task)[0] AS task, min(hops) AS hops OPTIONAL MATCH q = (s)-[:CAUSED_BY*1..32]->(:Step)-[g:SUGGESTED]->(t) WHERE length(q) < hops WITH run, s, c, t, task, hops, min(g.rank) AS rank OPTIONAL MATCH r = (s)-[:CAUSED_BY*1..32]->(:Step)-[j:JUDGED]->(t) WHERE length(r) < hops RETURN run.thread_id AS thread, s.seq AS step, task.text AS request, c.name AS name, c.code AS code, rank AS search_rank, collect(DISTINCT j.eligible) AS eligible, collect(DISTINCT j.reason) AS reasons ORDER BY thread, step"
