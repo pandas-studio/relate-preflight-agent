@@ -14,6 +14,12 @@ embeddings for the search index and ``search_tools``, and needs
 ``ANTHROPIC_API_KEY`` and ``OPENAI_API_KEY`` in the repository's ``.env``; with
 the three ``LANGFUSE_*`` values there too it is traced in Langfuse
 (``demo/tracing.py``). A replay is never traced.
+
+``--rca`` (with ``--replay``) then builds the run's root-cause-analysis store,
+``<workdir>/rca`` (``preflight/rca.py``), once the servers and the checkpointer
+have closed, and asks it the three questions; with ``--check`` the answers are
+compared with the file's ``rca`` section, row by row, and a build that fails
+fails the run.
 """
 
 from __future__ import annotations
@@ -50,10 +56,15 @@ from demo.runtime import open_runtime
 from demo.tracing import TracingError, open_tracing
 from preflight.apikey import ANTHROPIC, OPENAI, read_key
 from preflight.embeddings import ProviderSpec
+from preflight.rca import QUERIES, RcaError, build, run_queries
 
 LIVE_MODEL = "claude-opus-5-5"
 RECURSION_LIMIT = 40
 INSPECT = "MATCH (n) UNWIND labels(n) AS label RETURN label, count(*) AS n ORDER BY label"
+RCA_INSPECT = (
+    "MATCH (c:Call)-[:BLOCKED_BY]->(:Evidence)-[:UNDER]->(p:Policy) "
+    "RETURN p.id AS policy, count(DISTINCT c) AS refusals ORDER BY policy"
+)
 
 
 class Report:
@@ -73,7 +84,7 @@ def _config(thread_id: str) -> dict:
     return {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
 
 
-async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
+async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = False) -> int:
     replay = load_replay(replay_path)
     print(f"replay {replay_path} (source: {replay.source}) in {workdir}")
     report = Report()
@@ -158,9 +169,56 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
         report.expect("tokens issued", len(tokens) > 0, True)
         files = [db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")]
         report.expect("no token in the checkpoint files", token_leaks(files, tokens), [])
+    rca_store = run_rca(workdir, replay.rca if check else None, check, report) if rca else None
     print("RESULT:", "PASS" if not report.failures else f"FAIL ({', '.join(report.failures)})")
     print_store(workdir)
+    if rca_store is not None:
+        print_rca(workdir / "rca")
     return 1 if report.failures else 0
+
+
+def run_rca(workdir: Path, expected: dict | None, check: bool, report: Report) -> Path | None:
+    """Build the run's RCA store and ask it ``QUERIES``; the store, if one was published.
+
+    Called once the run's servers and checkpointer have closed. Under ``check`` the
+    answers must be the file's ``rca`` section: the same questions, and each one's rows.
+    Without it they are printed.
+
+    The stage has one boundary: whatever the build, a query or the comparison raises is
+    a failure of the run, reported here by name, so the run still ends with its RESULT
+    line. Nothing is removed for it: ``build`` publishes ``rca`` only when it is
+    complete and cleans up after itself, so a store that exists stays.
+    """
+    store = None
+    try:
+        store = build(workdir)
+        answers = run_queries(store)
+        if check:
+            report.expect("rca: questions answered", sorted(answers), sorted(expected or {}))
+        for name, rows in answers.items():
+            if check:
+                report.expect(f"rca: {name}", rows, (expected or {}).get(name))
+                continue
+            print(f"rca: {QUERIES[name][0]}:")
+            for row in rows:
+                print("  " + json.dumps(row, ensure_ascii=False, sort_keys=True))
+    except Exception as exc:
+        _rca_failed(exc, report)
+    return store
+
+
+def _rca_failed(exc: Exception, report: Report) -> None:
+    first = str(exc) if isinstance(exc, RcaError) else f"{type(exc).__name__}: {exc}"
+    for line in (first, *getattr(exc, "__notes__", ())):
+        print(f"[FAIL] rca: {line}")
+    report.failures.append("rca")
+
+
+def print_rca(store: Path) -> None:
+    """Where the run's RCA store is, and a command that asks it which policy refused how often."""
+    quoted = shlex.quote(str(store))
+    print(f"rca store: {store}")
+    print(f'  ask it: scripts/relate query --database {quoted} --read-only --jsonl "{RCA_INSPECT}"')
 
 
 def print_store(workdir: Path) -> None:
@@ -227,13 +285,18 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--replay", type=Path, help="a replay file (demo/replays/*.yaml)")
     mode.add_argument("--live", metavar="TASK", help="run Claude on this task")
     parser.add_argument("--check", action="store_true", help="verify a replay run")
+    parser.add_argument(
+        "--rca", action="store_true", help="after a replay, build <workdir>/rca and ask it"
+    )
     parser.add_argument("--workdir", type=Path, help="an empty directory (default: a new temp)")
     args = parser.parse_args(argv)
     if args.check and not args.replay:
         parser.error("--check needs --replay")
+    if args.rca and not args.replay:
+        parser.error("--rca needs --replay")
     workdir = args.workdir or Path(tempfile.mkdtemp(prefix="preflight-demo-"))
     if args.replay:
-        return asyncio.run(run_replay(args.replay, workdir, args.check))
+        return asyncio.run(run_replay(args.replay, workdir, args.check, args.rca))
     return asyncio.run(run_live(args.live, workdir))
 
 

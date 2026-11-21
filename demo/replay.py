@@ -177,6 +177,9 @@ class Thread:
 class Replay:
     source: str
     threads: tuple[Thread, ...]
+    #: What the run's RCA store must answer (``preflight/rca.py`` ``QUERIES``): the rows
+    #: of each query, by its name. None when the file has no ``rca`` section.
+    rca: dict[str, list] | None = None
 
 
 def _ai(data: dict) -> AIMessage:
@@ -254,7 +257,22 @@ def load_replay(path: Path) -> Replay:
                 files=_files(t.get("files"), t["id"]),
             )
         )
-    return Replay(data["source"], tuple(threads))
+    return Replay(data["source"], tuple(threads), _rca(data.get("rca"), path))
+
+
+def _rca(spec: object, where: object) -> dict[str, list] | None:
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or not all(
+        isinstance(name, str) and isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
+        for name, rows in spec.items()
+    ):
+        raise ReplayError(f"{where}: rca must be {{query name: [row, ...]}}")
+    try:
+        canon(spec)  # what the comparison will do: refuse here what it could not compare
+    except (TypeError, ValueError) as exc:
+        raise ReplayError(f"{where}: rca must be JSON values under string keys ({exc})") from exc
+    return spec
 
 
 def tool_row(message: ToolMessage, instance_id: str) -> dict:

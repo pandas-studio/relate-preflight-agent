@@ -7,6 +7,8 @@ import errno
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -21,8 +23,12 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from demo.replay import canon
+from preflight.paths import os_env
 from preflight.rca import (
+    DEPTH,
     LOAD,
+    QUERIES,
+    TRACEGRAPH,
     Added,
     PolicyGraph,
     RcaError,
@@ -40,6 +46,7 @@ from preflight.rca import (
     rename_noreplace,
     run_queries,
     shown_unchanged,
+    snapshot,
     threads,
 )
 
@@ -684,6 +691,77 @@ def test_queries_answer_why(run):
         {"policy": "backups-deny", "refusals": 1, "threads": ["ko-search"]},
         {"policy": "protected-deny", "refusals": 2, "threads": ["cleanup", "ko-search"]},
     ]
+
+
+README = REPLAY.parent.parent.parent / "README.md"
+README_QUERY = re.compile(
+    r"```sh\n(scripts/relate query --database demo-run/rca [^\n]+)\n```\s*```jsonl\n(.*?)```",
+    re.DOTALL,
+)
+README_TRACEGRAPH = re.compile(
+    r"```sh\n(\.venv/bin/tracegraph ingest [^\n]+)\n(\.venv/bin/tracegraph analyze [^\n]+)\n```"
+    r"\s*```text\n(.*?)```",
+    re.DOTALL,
+)
+
+
+@pytest.mark.relate
+def test_readme_rca_queries_are_this_modules_and_answer_as_shown(run):
+    """Each README block is one of QUERIES, word for word, run as written on a fresh
+    replay's RCA store (only the store's path differs), and prints the rows shown."""
+    blocks = README_QUERY.findall(README.read_text(encoding="utf-8"))
+    head = (
+        "scripts/relate query --database demo-run/rca --read-only --jsonl "
+        f"--max-traversal-depth {DEPTH}"
+    )
+    # the command's text, not its parsed arguments: a shell must read it the same way
+    assert [command for command, _ in blocks] == [
+        f'{head} "{statement}"' for _, statement in QUERIES.values()
+    ]
+    for _, statement in QUERIES.values():
+        assert not set(statement) & set('"$`\\!'), "not safe between double quotes"
+    for command, shown_rows in blocks:
+        argv = shlex.split(command)
+        assert argv[3] == "demo-run/rca"
+        argv[3] = str(run.rca)
+        out = subprocess.run(
+            argv, cwd=README.parent, capture_output=True, text=True, env=os_env(), check=False
+        )
+        assert out.returncode == 0, (command, out.stderr)
+        assert out.stdout.splitlines() == shown_rows.strip().splitlines(), command
+
+
+@pytest.mark.relate
+def test_the_command_a_replay_prints_for_its_rca_store_answers(run):
+    from demo.__main__ import RCA_INSPECT
+
+    assert _query(run.rca, RCA_INSPECT) == [
+        {"policy": "backups-deny", "refusals": 1},
+        {"policy": "protected-deny", "refusals": 2},
+    ]
+
+
+@pytest.mark.relate
+def test_readme_tracegraph_commands_print_what_is_shown(run, tmp_path):
+    """The README's two tracegraph commands, on a copy of a fresh replay's checkpoints:
+    the lines shown are the first lines printed, and the failed step is the refusal's."""
+    [(ingest_cmd, analyze_cmd, shown_lines)] = README_TRACEGRAPH.findall(
+        README.read_text(encoding="utf-8")
+    )
+    snapshot(run.workdir / "checkpoints.sqlite", tmp_path / "checkpoints.sqlite")
+    out = None
+    for command in (ingest_cmd, analyze_cmd):
+        argv = shlex.split(command)
+        assert argv[0] == ".venv/bin/tracegraph"
+        assert all(a.startswith("demo-run/") for a in argv if "demo-run" in a)
+        argv = [str(TRACEGRAPH), *(a.replace("demo-run", str(tmp_path), 1) for a in argv[1:])]
+        out = subprocess.run(argv, capture_output=True, text=True, env=os_env(), check=False)
+        assert out.returncode == 0, (command, out.stderr)
+    shown_lines = shown_lines.strip("\n").splitlines()
+    assert out.stdout.splitlines()[: len(shown_lines)] == shown_lines
+    assert shown_lines[-1].endswith("guarded (CHAIN, step 8)")
+    [refusal] = [r for r in run_queries(run.rca)["refusals"] if r["thread"] == "cleanup"]
+    assert refusal["step"] == 8
 
 
 @pytest.mark.relate

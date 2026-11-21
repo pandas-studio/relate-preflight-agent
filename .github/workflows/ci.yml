@@ -42,6 +42,8 @@ jobs:
               env -i HOME="$3" PATH="$4" LANG=C.UTF-8 "$5" "$6"' \
             sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" \
             "$PWD/scripts/offline-replay" "$RUNNER_TEMP/replay"
+          # scripts/replay itself asked for the RCA stage: its store is there
+          test -d "$RUNNER_TEMP/replay/rca"
       - name: Interop probe (adapters against Relate MCP and toolgraph serve)
         run: .venv/bin/python -I spikes/probe_interop.py "$RUNNER_TEMP/interop"
       - name: LangGraph checkpoint probe

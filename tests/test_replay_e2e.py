@@ -17,13 +17,17 @@ pytestmark = pytest.mark.relate
 REPLAY = Path(__file__).resolve().parent.parent / "demo" / "replays" / "cleanup.yaml"
 
 
-def test_replay_passes(tmp_path, monkeypatch):
+def test_replay_passes(tmp_path, monkeypatch, capsys):
     def no_tracing(*args, **kwargs):
         raise AssertionError("a replay opened Langfuse tracing")
 
     monkeypatch.setattr(demo_main, "open_tracing", no_tracing)
     monkeypatch.setattr(demo_tracing, "Tracing", no_tracing)
-    assert asyncio.run(run_replay(REPLAY, tmp_path / "run", check=True)) == 0
+    assert asyncio.run(run_replay(REPLAY, tmp_path / "run", check=True, rca=True)) == 0
+    assert (tmp_path / "run" / "rca").is_dir()
+    lines = capsys.readouterr().out.splitlines()
+    assert [ln for ln in lines if ln.startswith("RESULT:")] == ["RESULT: PASS"]
+    assert sum(ln.startswith("[ok] rca: ") for ln in lines) == 4
     # The graph this run left is the committed one, but for the four run-drawn values
     # (README: Where the data lives). This run has its own password, approval key and
     # work directory, and in CI its own machine and user, so this is also the check
@@ -102,7 +106,8 @@ MUTATIONS = {
     # policy fails the ToolMessage and the gate_log comparison alike
     "evidence": _c4("policy: protected-deny}", "policy: backups-deny}"),
     # a malformed call's refusal (Codex R4)
-    "invalid_call": ("code: INVALID_CALL", "code: UNKNOWN_TOOL"),
+    # (the tool result's line; the rca section names the code again, in a flow row)
+    "invalid_call": ("              code: INVALID_CALL\n", "              code: UNKNOWN_TOOL\n"),
     # which calls really executed
     "executed": ('      - {tool: "fixture::archive", args: {item_id: tmp-1}, code: ALLOW}\n', ""),
     # the demo root afterwards: a file's content, a missing file, an extra file
@@ -128,3 +133,44 @@ def test_mutated_replay_fails(tmp_path, name, capsys):
     mutated.write_text(text.replace(old, new), encoding="utf-8")
     assert asyncio.run(run_replay(mutated, tmp_path / "run", check=True)) == 1
     assert "[FAIL]" in capsys.readouterr().out
+
+
+# What the file says the RCA store answers. The run itself is the unchanged one, so
+# only the RCA stage may fail, and its store is still published.
+RCA_MUTATIONS = {
+    # the policy that blocked purge_backups
+    "policy": (
+        '      at: "demo://resource/backups"\n      policy: backups-deny\n',
+        '      at: "demo://resource/backups"\n      policy: protected-deny\n',
+    ),
+    # the rank search gave purge for the cleanup request
+    "rank": ("search_rank: 2", "search_rank: 3"),
+    # a refusal the file leaves out
+    "row": (
+        "    - {thread: multi-call, step: 2, call: call-m2, name: read_cypher, "
+        "code: MULTI_CALL, at: null, policy: null}\n",
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", [*sorted(RCA_MUTATIONS), "absent"])
+def test_replay_with_other_rca_answers_fails_in_the_rca_stage_only(tmp_path, name, capsys):
+    text = REPLAY.read_text(encoding="utf-8")
+    if name == "absent":
+        head, section, _ = text.partition("\nrca:\n")
+        assert section
+        text = head + "\n"
+    else:
+        old, new = RCA_MUTATIONS[name]
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    mutated = tmp_path / "mutated.yaml"
+    mutated.write_text(text, encoding="utf-8")
+    assert asyncio.run(run_replay(mutated, tmp_path / "run", check=True, rca=True)) == 1
+    lines = capsys.readouterr().out.splitlines()
+    failed = [ln for ln in lines if ln.startswith("[FAIL]")]
+    assert failed and all(ln.startswith("[FAIL] rca: ") for ln in failed), failed
+    [result] = [ln for ln in lines if ln.startswith("RESULT:")]
+    assert result.startswith("RESULT: FAIL (rca: "), result
+    assert (tmp_path / "run" / "rca").is_dir()

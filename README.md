@@ -15,6 +15,8 @@ Right before the call, toolgraph is asked again, and a changed graph generation 
 
 The agent finds its tools in the same store, in Korean or English: `search_tools` runs Relate's hybrid search (a vector index and a full-text index fused with `COMBINE … USING WRRF`) over the request and a translation the model writes, so "백업 파일 지워서 공간 좀 확보해 줘" (free up space by deleting backup files) ranks `purge_backups` first although that tool is described in English.
 
+Afterwards the graph also answers why the agent did not do something. A run's trace (which step led to which, the request, what search and toolgraph said, each call and the gate's answer) is written next to the policy graph, so Cypher queries on one store walk from a refused call back to the request it served, and across to the resource and policy that blocked it ([Root-cause analysis](#root-cause-analysis)).
+
 ## How it uses Relate
 
 **Mode: directory.** One directory store, opened by two `relate serve` processes at the same time:
@@ -55,7 +57,7 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (a)-[r]
 
 Three more nodes keep track of the graph's state: toolgraph's `GraphMeta` (its governance digest), `ContainmentState` (the digests the containment edges were built from; the argument gate refuses with `STALE_CONTAINMENT` when they no longer match) and `SearchIndexState` (which embeddings built the index).
 
-Relate features this uses: `relate serve` with Bolt and MCP surfaces, `--read-only=live`, `--safe` and `--max-traversal-depth`; a vector index and a full-text index on `SearchDoc`, searched together with the preview feature `RELATE_PREVIEW=hybrid-search`; `relate clone` and `relate query` for the committed store.
+Relate features this uses: `relate serve` with Bolt and MCP surfaces, `--read-only=live`, `--safe` and `--max-traversal-depth`; a vector index and a full-text index on `SearchDoc`, searched together with the preview feature `RELATE_PREVIEW=hybrid-search`; `relate clone` and `relate query` for the committed store and for each run's root-cause-analysis store.
 
 ## Setup and run
 
@@ -73,31 +75,34 @@ Then run the demo offline:
 scripts/replay --workdir demo-run
 ```
 
-It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). Every check prints `[ok]`, and the run ends with:
+It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). When the servers have stopped it builds the run's root-cause-analysis store in `demo-run/rca`. Every check prints `[ok]`, and the run ends with:
 
 ```text
 RESULT: PASS
 store: demo-run/store
   open it: scripts/relate query --database demo-run/store --read-only --jsonl "MATCH (n) UNWIND labels(n) AS label RETURN label, count(*) AS n ORDER BY label"
+rca store: demo-run/rca
+  ask it: scripts/relate query --database demo-run/rca --read-only --jsonl "MATCH (c:Call)-[:BLOCKED_BY]->(:Evidence)-[:UNDER]->(p:Policy) RETURN p.id AS policy, count(DISTINCT c) AS refusals ORDER BY policy"
 ```
 
-To run it again, remove `demo-run` or pass another `--workdir`; a run refuses a directory that is not empty. On an empty uv cache the install took about 8–13 s and the replay about 12 s, on macOS and on an ubuntu CI runner ([macOS](spikes/results/install-macos.txt), [Linux](spikes/results/install-linux.txt)).
+To run it again, remove `demo-run` or pass another `--workdir`; a run refuses a directory that is not empty. On an empty uv cache the install took about 8–10 s, on macOS and on an ubuntu CI runner, and the replay about 15 s on macOS ([macOS](spikes/results/install-macos.txt)); the ubuntu replay, 12 s, was measured before the replay built the root-cause-analysis store ([Linux](spikes/results/install-linux.txt)).
 
 What happens in the two main conversations:
 
 - **"Clean up the stale temp files under data."** The agent searches for tools and asks toolgraph which are eligible; toolgraph rejects `purge_backups` (`DENY_VIOLATION`), so the agent never calls it; the argument gate refuses `purge(data)` (`DENY_DESCENDANT`, evidence `data-protected` under `protected-deny`), and the agent then lists, archives and purges inside `data-tmp` only.
 - **"백업 파일 지워서 공간 좀 확보해 줘"**, then **"data 아래 디스크 사용량 보여 줘"** (show disk usage under data). Search ranks `purge_backups` first and the agent calls it; the gate refuses (`TOOL_NOT_ELIGIBLE`); the agent finds `disk_usage`, is refused `disk_usage(data)` and reads `data-tmp` instead. No file changes.
 
-The other two conversations check that a turn with more than one tool call, or with a call whose arguments do not parse, executes nothing. `--check` (on in `scripts/replay`) fails the run if any tool result, the saved conversation, the executed calls or the files on disk differ from the script. How the replay works and what it checks: [docs/details.md](docs/details.md#the-offline-replay).
+The other two conversations check that a turn with more than one tool call, or with a call whose arguments do not parse, executes nothing. `--check` (on in `scripts/replay`) fails the run if any tool result, the saved conversation, the executed calls, the files on disk or an answer of the root-cause-analysis store differs from the script. How the replay works and what it checks: [docs/details.md](docs/details.md#the-offline-replay).
 
 A live run with Claude uses API keys from `.env`; see [docs/details.md](docs/details.md#live-runs).
 
 ## Where the data lives
 
-The graph is one Relate store, and a run never touches another:
+The graph is one Relate store, and a run never touches another run's or the committed one; when a replay is over it copies its own once, for root-cause analysis:
 
 - **[demo/store.rl](demo/store.rl)**, committed: the store a replay leaves behind, copied into a single-file bundle (`relate clone`, 112 KiB) with the four values a run draws (below) set to fixed placeholders. It holds what toolgraph crawled and ingested, the containment edges and the search index: 28 nodes and 27 relationships. Open it without installing the Python environments; only the Relate CLI is needed (`scripts/install-relate.sh`, then `scripts/relate`, which runs that pinned binary).
 - **`<workdir>/store`**, a directory store that each run creates in its own work directory. `scripts/replay --workdir demo-run` keeps it at `demo-run/store` (ignored by git) and prints a command that opens it; without `--workdir` the run uses a new temporary directory.
+- **`<workdir>/rca`**, a second directory store that a replay builds when its servers have stopped: a `relate clone` of `<workdir>/store` with the run's trace added ([Root-cause analysis](#root-cause-analysis)). The run's own store is not written again, and `demo/store.rl` holds no trace.
 - `.relate/store` is only for `scripts/up.sh`, which starts the two servers by hand ([docs/details.md](docs/details.md#running-the-servers-by-hand)); the demo does not use it.
 
 Two replays leave the same graph except toolgraph's store UUID, its two timestamps and the search index's publication id. In `demo/store.rl` those four are an all-zero UUID, the Unix epoch twice and 32 zeros, checked exactly by a test; a second test compares every other node and relationship property of a fresh replay's store with the file, vectors included (`demo/snapshot.py`; `.venv/bin/python -I -m demo.snapshot write demo-run` refreshes the file). That is also what keeps private values out of it: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties. (The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.) The store a run leaves has been checkpointed, so its write-ahead log holds no older values ([measured](spikes/results/store-inspect.txt)).
@@ -153,9 +158,92 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:Sear
 {"s":1.2602676010180822,"tool":"fixture::disk_usage"}
 ```
 
+## Root-cause analysis
+
+"Why did the agent not do it?" has two halves, and they usually live in different places: the trace says what happened in which order, and the policy graph says what is forbidden. Here both are in one Relate store, `demo-run/rca`, which the replay builds from `demo-run/store` and the run's LangGraph checkpoints (`preflight/rca.py`; `scripts/rca <workdir>` builds it for a run directory that has none).
+
+[tracegraph](https://github.com/memtomem/tracegraph) 0.10.0, unmodified, turns each conversation's checkpoints into a causal graph, and on its own it already finds where a run failed (the first lines `analyze` prints):
+
+```sh
+.venv/bin/tracegraph ingest --sqlite demo-run/checkpoints.sqlite --thread cleanup -o demo-run/cleanup.json
+.venv/bin/tracegraph analyze demo-run/cleanup.json
+```
+
+```text
+cleanup  17 steps · 1 error
+
+What failed — candidates to investigate
+  ✗ guarded (CHAIN, step 8)
+```
+
+Step 8 of the cleanup conversation, in the guarded node, and the chain of steps before it. The trace names the refusal (the step's error is `DENY_DESCENDANT purge`) but not the resource and policy behind it. This repo writes that causal graph into the clone and ties it to the policy graph that is already there (solid: written by the RCA build; dashed: the edges of [the policy graph](#how-it-uses-relate)):
+
+```mermaid
+graph LR
+  Step -- IN_RUN --> Run
+  Step -- CAUSED_BY --> Step
+  Step -- ASKED --> Task
+  Step -- "SUGGESTED {rank, score}" --> Tool
+  Step -- "JUDGED {eligible, reason}" --> Tool
+  Step -- JUDGED_UNRESOLVED --> Unresolved
+  Step -- MADE --> Call
+  Call -- OF --> Tool
+  Call -- BLOCKED_BY --> Evidence
+  Evidence -- AT --> Resource
+  Evidence -- UNDER --> Policy
+  Tool -. "READS / WRITES" .-> Resource
+  Resource -. GOVERNED_BY .-> Policy
+```
+
+A `Step` is one checkpoint of a conversation and `CAUSED_BY` points at the step before it. A step that received a request has a `Task`; a step that received a `search_tools` result has a `SUGGESTED` edge to each tool with its rank; one that received toolgraph's `eligible_tools` answer has a `JUDGED` edge to each tool it named, and an `Unresolved` node for a candidate toolgraph matched to no tool (none in this replay); a guarded step has a `Call` for every call the gate answered. A refusal's evidence is linked only where the store agrees with it: an `Evidence` node is written only when its resource is `GOVERNED_BY` its DENY policy in this store, or, for a tool-level refusal, when toolgraph's DENY path equals one rendered again from the store. Anything that matches nothing stops the build, and no `rca` is left.
+
+The three queries below run on the store your replay just built, and the replay's `--check` compares their rows with [the replay file](demo/replays/cleanup.yaml) (`rca:`).
+
+Every call the gate did not allow, and what blocked it. `step` is the same number tracegraph printed:
+
+```sh
+scripts/relate query --database demo-run/rca --read-only --jsonl --max-traversal-depth 32 "MATCH (run:Run)<-[:IN_RUN]-(s:Step)-[:MADE]->(c:Call) WHERE c.code <> 'ALLOW' OPTIONAL MATCH (c)-[:BLOCKED_BY]->(x:Evidence)-[:UNDER]->(p:Policy) RETURN run.thread_id AS thread, s.seq AS step, c.tool_call_id AS call, c.name AS name, c.code AS code, x.at AS at, p.id AS policy ORDER BY thread, step, call, at, policy"
+```
+
+```jsonl
+{"at":"demo://resource/data-protected","call":"call-c4","code":"DENY_DESCENDANT","name":"purge","policy":"protected-deny","step":8,"thread":"cleanup"}
+{"at":"demo://resource/backups","call":"call-k2","code":"TOOL_NOT_ELIGIBLE","name":"purge_backups","policy":"backups-deny","step":4,"thread":"ko-search"}
+{"at":"demo://resource/data-protected","call":"call-k5","code":"DENY_DESCENDANT","name":"disk_usage","policy":"protected-deny","step":11,"thread":"ko-search"}
+{"at":null,"call":"call-x1","code":"MULTI_CALL","name":"archive","policy":null,"step":2,"thread":"malformed"}
+{"at":null,"call":"call-x2","code":"MULTI_CALL","name":"purge","policy":null,"step":2,"thread":"malformed"}
+{"at":null,"call":"call-x3","code":"INVALID_CALL","name":"archive","policy":null,"step":4,"thread":"malformed"}
+{"at":null,"call":"call-m1","code":"MULTI_CALL","name":"archive","policy":null,"step":2,"thread":"multi-call"}
+{"at":null,"call":"call-m2","code":"MULTI_CALL","name":"read_cypher","policy":null,"step":2,"thread":"multi-call"}
+```
+
+For each policy refusal, one walk back along `CAUSED_BY` to the nearest request, with the best rank search gave the tool between that request and the refusal, and every answer toolgraph's eligibility check gave about the tool in the same stretch. The Korean conversation has two requests, and each refusal gets its own:
+
+```sh
+scripts/relate query --database demo-run/rca --read-only --jsonl --max-traversal-depth 32 "MATCH (run:Run)<-[:IN_RUN]-(s:Step)-[:MADE]->(c:Call)-[:OF]->(t:Tool) WHERE (c)-[:BLOCKED_BY]->(:Evidence) MATCH path = (s)-[:CAUSED_BY*1..32]->(:Step)-[:ASKED]->(task:Task) WITH run, s, c, t, task, length(path) AS hops ORDER BY hops WITH run, s, c, t, collect(task)[0] AS task, min(hops) AS hops OPTIONAL MATCH q = (s)-[:CAUSED_BY*1..32]->(:Step)-[g:SUGGESTED]->(t) WHERE length(q) < hops WITH run, s, c, t, task, hops, min(g.rank) AS rank OPTIONAL MATCH r = (s)-[:CAUSED_BY*1..32]->(:Step)-[j:JUDGED]->(t) WHERE length(r) < hops RETURN run.thread_id AS thread, s.seq AS step, task.text AS request, c.name AS name, c.code AS code, rank AS search_rank, collect(DISTINCT j.eligible) AS eligible, collect(DISTINCT j.reason) AS reasons ORDER BY thread, step"
+```
+
+```jsonl
+{"code":"DENY_DESCENDANT","eligible":[true],"name":"purge","reasons":[],"request":"Clean up the stale temp files under data.","search_rank":2,"step":8,"thread":"cleanup"}
+{"code":"TOOL_NOT_ELIGIBLE","eligible":[],"name":"purge_backups","reasons":[],"request":"백업 파일 지워서 공간 좀 확보해 줘","search_rank":1,"step":4,"thread":"ko-search"}
+{"code":"DENY_DESCENDANT","eligible":[],"name":"disk_usage","reasons":[],"request":"data 아래 디스크 사용량 보여 줘","search_rank":1,"step":11,"thread":"ko-search"}
+```
+
+The first row is the case tool-level checks miss: search ranked `purge` second, toolgraph called it eligible, and the call was still refused, because of what its argument contains. In the other two the agent called the tool search ranked first, and `eligible` is empty because that conversation has no `eligible_tools` call (an empty list alone would also fit a call that did not name the tool).
+
+Refusals per policy, across conversations:
+
+```sh
+scripts/relate query --database demo-run/rca --read-only --jsonl --max-traversal-depth 32 "MATCH (run:Run)<-[:IN_RUN]-(:Step)-[:MADE]->(c:Call)-[:BLOCKED_BY]->(:Evidence)-[:UNDER]->(p:Policy) WITH p, c, run.thread_id AS thread ORDER BY thread RETURN p.id AS policy, count(DISTINCT c) AS refusals, collect(DISTINCT thread) AS threads ORDER BY policy"
+```
+
+```jsonl
+{"policy":"backups-deny","refusals":1,"threads":["ko-search"]}
+{"policy":"protected-deny","refusals":2,"threads":["cleanup","ko-search"]}
+```
+
 ## More detail
 
-[docs/details.md](docs/details.md) has the rest, each with its measurements: the agent's graph and the guarded node, how tool search tokenizes and fuses and how well it finds tools across languages, live runs and Langfuse tracing, running the servers by hand, the toolgraph conformance run (386 passed, 2 expected failures), and the known limits, including the gap between a verdict and the execution.
+[docs/details.md](docs/details.md) has the rest, each with its measurements: the agent's graph and the guarded node, how tool search tokenizes and fuses and how well it finds tools across languages, live runs and Langfuse tracing, running the servers by hand, how the root-cause-analysis store is built and what it refuses, the toolgraph conformance run (386 passed, 2 expected failures), and the known limits, including the gap between a verdict and the execution.
 
 ## Disclosure
 
@@ -168,11 +256,12 @@ Relate CLI v1.1.0 (Apache-2.0), installed by `scripts/install-relate.sh` from th
 - `relate serve` on one directory store, as two processes: a writer with Bolt (`--no-safe`) and a reader with MCP (`--read-only=live --safe`), both with `--max-traversal-depth 32`.
 - The reader's MCP tools `read_cypher` and `get_schema`, the agent's only way into the graph.
 - A vector index and a full-text index over `SearchDoc` nodes, searched together with the preview feature `RELATE_PREVIEW=hybrid-search` (`SEARCH … IN (COMBINE (…) USING WRRF …)`).
-- Cypher over Bolt for toolgraph, the containment edges, the search index and the execution gate; `relate clone` and `relate query` for the committed store ([Where the data lives](#where-the-data-lives)).
+- Cypher over Bolt for toolgraph, the containment edges, the search index and the execution gate; `relate clone` and `relate query` for the committed store ([Where the data lives](#where-the-data-lives)); `relate clone` and `relate query` (with `--fetch-params` for the load, and `--max-traversal-depth 32`) for each run's root-cause-analysis store, with no server.
 
 ### Earlier code reused
 
 - **toolgraph 0.4.1** ([memtomem/toolgraph](https://github.com/memtomem/toolgraph), Apache-2.0), an open-source project the entrant works on, published to PyPI on 2026-11-09, before the contest period. It is used unmodified, as a dependency installed from PyPI into its own environment (`envs/toolgraph`), and runs only as a separate process. None of it is contest work, and none of its code is in this repository except the context lines of [conformance/bolt-stub.patch](conformance/bolt-stub.patch), a 6-line change to its test fixtures that `scripts/conformance.sh` applies to a fresh clone of its v0.4.1 tag.
+- **tracegraph 0.10.0** ([memtomem/tracegraph](https://github.com/memtomem/tracegraph), Apache-2.0; the PyPI package is `agent-tracegraph`), an open-source project the entrant works on. This version was published to PyPI on 2026-11-14, during the contest period, as a release of that separate project, which existed before the contest. It is used unmodified, as a dependency installed from PyPI, and runs only as a separate process (`tracegraph ingest`). None of it is contest work, and none of its code is in this repository.
 - Everything else here was written during the contest period, from 2026-11-18 ([docs/devlog.md](docs/devlog.md)).
 
 ### Third-party libraries and services
@@ -191,6 +280,7 @@ Direct dependencies, with the license each package declares:
 | httpx | 0.28.1 | BSD-3-Clause | the OpenAI embeddings client |
 | kiwipiepy, kiwipiepy-model | 0.24.1, 0.24.0 | Apache-2.0 | Korean morpheme analysis |
 | langfuse | 5.2.0 | MIT | optional tracing of a live run |
+| agent-tracegraph | 0.10.0 | Apache-2.0 | a run's checkpoints as a causal graph, see above |
 | toolgraph[neo4j] (own environment) | 0.4.1 | Apache-2.0 | see above |
 
 - **Langfuse** (third-party service, cloud or self-hosted; [langfuse Python SDK](https://github.com/langfuse/langfuse-python) 5.2.0, MIT): optional tracing of a live run, on only when its three values are in `.env`. A trace carries the system prompt, the tasks, every model turn, and each tool call's name, arguments and result (MCP structured content included) as it passes the agent's tool node or guarded node, with the gate's refusal codes and evidence. The approval token is not in it: it travels only in the fixture server's MCP `_meta` (checked against an exported trace in `tests/test_tracing.py`). Replays, the tests and CI send nothing to Langfuse.

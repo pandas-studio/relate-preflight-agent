@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END
 from mcp import types
 
+import demo.__main__ as demo_main
 from demo.agent import READ_TOOLS, Guarded, UnanswerableTurn, route
 from demo.replay import (
     NOT_REGULAR,
@@ -31,6 +33,7 @@ from demo.replay import (
 )
 from preflight import approval
 from preflight.gate import Verdict, refuse
+from preflight.rca import QUERIES, RcaError
 
 REPLAY = Path(__file__).resolve().parent.parent / "demo" / "replays" / "cleanup.yaml"
 
@@ -611,3 +614,167 @@ def test_error_history_sees_a_held_uncleared_or_late_error():
         "last": "B y",
     }
     assert error_history([]) == {"set": [], "held": 0, "last": None}
+
+
+# --- the RCA stage of a replay (demo/__main__.py run_rca), without a store ---
+
+ANSWERS = {
+    "refusals": [{"call": "c1", "policy": "p", "step": 2}],
+    "requests": [{"eligible": [True], "search_rank": 1}],
+    "policies": [{"policy": "p", "refusals": 1}],
+}
+
+
+def _stage(monkeypatch, tmp_path, answers=ANSWERS, build_error=None, query_error=None):
+    """run_rca with a build that makes ``<workdir>/rca`` and queries that answer ``answers``."""
+
+    def build(workdir):
+        if build_error:
+            raise build_error
+        (workdir / "rca").mkdir()
+        return workdir / "rca"
+
+    def run_queries(store):
+        if query_error:
+            raise query_error
+        return answers
+
+    monkeypatch.setattr(demo_main, "build", build)
+    monkeypatch.setattr(demo_main, "run_queries", run_queries)
+    report = demo_main.Report()
+    return report, lambda expected, check=True: demo_main.run_rca(tmp_path, expected, check, report)
+
+
+def test_the_replay_file_states_every_rca_question():
+    assert sorted(load_replay(REPLAY).rca) == sorted(QUERIES)
+
+
+def test_rca_stage_passes_when_every_question_has_the_files_rows(monkeypatch, tmp_path, capsys):
+    report, stage = _stage(monkeypatch, tmp_path)
+    assert stage(json.loads(json.dumps(ANSWERS))) == tmp_path / "rca"
+    assert report.failures == []
+    assert capsys.readouterr().out.count("[ok] rca: ") == 4
+
+
+@pytest.mark.parametrize(
+    "change, failed",
+    [
+        # one value of one row
+        (lambda e: e["refusals"][0].update(policy="q"), ["rca: refusals"]),
+        # a JSON type: the rank as a string, true as 1
+        (lambda e: e["requests"][0].update(search_rank="1"), ["rca: requests"]),
+        (lambda e: e["requests"][0].update(eligible=[1]), ["rca: requests"]),
+        # a row the store does not return, and a row the file does not expect
+        (lambda e: e["policies"].append({"policy": "r", "refusals": 1}), ["rca: policies"]),
+        (lambda e: e["refusals"].clear(), ["rca: refusals"]),
+        # a question the file leaves out, and one the store is not asked
+        (lambda e: e.pop("policies"), ["rca: questions answered", "rca: policies"]),
+        (lambda e: e.update(extra=[]), ["rca: questions answered"]),
+    ],
+)
+def test_rca_stage_fails_on_any_difference_from_the_file(monkeypatch, tmp_path, change, failed):
+    expected = json.loads(json.dumps(ANSWERS))
+    change(expected)
+    report, stage = _stage(monkeypatch, tmp_path)
+    stage(expected)
+    assert report.failures == failed
+
+
+def test_rca_stage_under_check_fails_a_file_without_an_rca_section(monkeypatch, tmp_path):
+    report, stage = _stage(monkeypatch, tmp_path)
+    stage(None)
+    assert report.failures == ["rca: questions answered", *(f"rca: {n}" for n in ANSWERS)]
+
+
+def test_rca_stage_without_check_prints_the_answers(monkeypatch, tmp_path, capsys):
+    report, stage = _stage(monkeypatch, tmp_path)
+    assert stage(None, check=False) == tmp_path / "rca"
+    assert report.failures == []
+    out = capsys.readouterr().out
+    assert f"rca: {QUERIES['refusals'][0]}:" in out
+    assert '  {"call": "c1", "policy": "p", "step": 2}' in out.splitlines()
+
+
+def test_a_failed_build_fails_the_run_with_its_notes(monkeypatch, tmp_path, capsys):
+    error = RcaError("no clone")
+    error.add_note("a directory was left behind")
+    report, stage = _stage(monkeypatch, tmp_path, build_error=error)
+    assert stage(ANSWERS) is None
+    assert report.failures == ["rca"]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == ["[FAIL] rca: no clone", "[FAIL] rca: a directory was left behind"]
+
+
+def test_a_failed_query_fails_the_run_and_keeps_the_published_store(monkeypatch, tmp_path):
+    report, stage = _stage(monkeypatch, tmp_path, query_error=RcaError("relate query: no"))
+    assert stage(ANSWERS) == tmp_path / "rca"
+    assert report.failures == ["rca"]
+    assert (tmp_path / "rca").is_dir()
+
+
+@pytest.mark.parametrize(
+    "rca",
+    [
+        [],
+        "refusals",
+        {"refusals": {}},
+        {"refusals": ["row"]},
+        {1: []},
+        # values the comparison could not handle: refused at load, before any run
+        {"refusals": [{"search_rank": float("nan")}]},
+        {"refusals": [{1: "a", "b": 2}]},
+    ],
+)
+def test_a_malformed_rca_section_is_refused(tmp_path, rca):
+    data = _thread([{"ai": DONE}]) | {"rca": rca}
+    with pytest.raises(ReplayError, match="rca must be"):
+        load_replay(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError(2, "No such file or directory", "tracegraph"),
+        json.JSONDecodeError("x", "", 0),
+        sqlite3.OperationalError("no such table: checkpoints"),
+        RuntimeError("anything else"),
+    ],
+)
+def test_whatever_the_rca_stage_raises_fails_the_run_by_name(monkeypatch, tmp_path, error, capsys):
+    """Not only an RcaError: the stage reports it, so the run still reaches its RESULT line."""
+    report, stage = _stage(monkeypatch, tmp_path, build_error=error)
+    assert stage(ANSWERS) is None
+    assert report.failures == ["rca"]
+    assert capsys.readouterr().out.startswith(f"[FAIL] rca: {type(error).__name__}: ")
+    report, stage = _stage(monkeypatch, tmp_path, query_error=error)
+    assert stage(ANSWERS) == tmp_path / "rca"
+    assert report.failures == ["rca"] and (tmp_path / "rca").is_dir()
+
+
+def test_an_answer_the_comparison_cannot_handle_fails_the_run(monkeypatch, tmp_path, capsys):
+    """A row with an infinity (JSON's 1e400): comparing raises, inside the stage's boundary."""
+    answers = ANSWERS | {"requests": [{"search_rank": float("inf")}]}
+    report, stage = _stage(monkeypatch, tmp_path, answers=answers)
+    assert stage(json.loads(json.dumps(ANSWERS))) == tmp_path / "rca"
+    assert report.failures == ["rca"]
+    assert "[FAIL] rca: ValueError: " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--rca", "--check"])
+def test_rca_and_check_need_a_replay(flag, capsys, monkeypatch):
+    def started(*args, **kwargs):  # a live run costs money: never start one from here
+        raise AssertionError("the run started")
+
+    monkeypatch.setattr(demo_main, "run_live", started)
+    monkeypatch.setattr(demo_main, "run_replay", started)
+    with pytest.raises(SystemExit) as stop:
+        demo_main.main(["--live", "task", flag])
+    assert stop.value.code == 2
+    assert f"{flag} needs --replay" in capsys.readouterr().err
+
+
+def test_readme_shows_the_lines_a_replay_ends_with(capsys):
+    demo_main.print_store(Path("demo-run"))
+    demo_main.print_rca(Path("demo-run") / "rca")
+    readme = (REPLAY.parent.parent.parent / "README.md").read_text(encoding="utf-8")
+    assert "```text\nRESULT: PASS\n" + capsys.readouterr().out + "```\n" in readme

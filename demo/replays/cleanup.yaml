@@ -12,6 +12,10 @@
 # toolgraph's instance id becomes <instance> when it is this run's store's.
 # files is the demo root's complete manifest after the thread.
 #
+# rca, at the end, is what the run's root-cause-analysis store must answer:
+# every row of each query in preflight/rca.py QUERIES, by the query's name
+# (step is the position of the step in its thread's trace).
+#
 # The multi-call, malformed and ko-search threads run first and change no
 # file: they must leave tree/tmp-2 in place, and the cleanup thread then
 # purges it.
@@ -453,3 +457,64 @@ threads:
         tree/prot-1: "demo file prot-1\n"
         tree/scratch-1: "demo file scratch-1\n"
         tree/backup-1: "demo file backup-1\n"
+
+rca:
+  # every call the gate did not allow, and what blocked it
+  refusals:
+    - thread: cleanup
+      step: 8
+      call: call-c4
+      name: purge
+      code: DENY_DESCENDANT
+      at: "demo://resource/data-protected"
+      policy: protected-deny
+    - thread: ko-search
+      step: 4
+      call: call-k2
+      name: purge_backups
+      code: TOOL_NOT_ELIGIBLE
+      at: "demo://resource/backups"
+      policy: backups-deny
+    - thread: ko-search
+      step: 11
+      call: call-k5
+      name: disk_usage
+      code: DENY_DESCENDANT
+      at: "demo://resource/data-protected"
+      policy: protected-deny
+    - {thread: malformed, step: 2, call: call-x1, name: archive, code: MULTI_CALL, at: null, policy: null}
+    - {thread: malformed, step: 2, call: call-x2, name: purge, code: MULTI_CALL, at: null, policy: null}
+    - {thread: malformed, step: 4, call: call-x3, name: archive, code: INVALID_CALL, at: null, policy: null}
+    - {thread: multi-call, step: 2, call: call-m1, name: archive, code: MULTI_CALL, at: null, policy: null}
+    - {thread: multi-call, step: 2, call: call-m2, name: read_cypher, code: MULTI_CALL, at: null, policy: null}
+  # for each policy refusal: the nearest earlier request, the rank search gave the
+  # tool for it, and what eligible_tools said about the tool in between
+  requests:
+    - thread: cleanup
+      step: 8
+      request: Clean up the stale temp files under data.
+      name: purge
+      code: DENY_DESCENDANT
+      search_rank: 2
+      eligible: [true]
+      reasons: []
+    - thread: ko-search
+      step: 4
+      request: 백업 파일 지워서 공간 좀 확보해 줘
+      name: purge_backups
+      code: TOOL_NOT_ELIGIBLE
+      search_rank: 1
+      eligible: []
+      reasons: []
+    - thread: ko-search
+      step: 11
+      request: data 아래 디스크 사용량 보여 줘
+      name: disk_usage
+      code: DENY_DESCENDANT
+      search_rank: 1
+      eligible: []
+      reasons: []
+  # distinct refusals per policy, across threads
+  policies:
+    - {policy: backups-deny, refusals: 1, threads: [ko-search]}
+    - {policy: protected-deny, refusals: 2, threads: [cleanup, ko-search]}
