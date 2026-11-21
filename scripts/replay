@@ -6,7 +6,8 @@
 # what that store answers against the file as well (preflight/rca.py).
 #   scripts/replay [--workdir DIR] [--verbose] [replay-file]
 # in any order; the file defaults to demo/replays/cleanup.yaml, and --verbose
-# prints every check. A DIR that starts with "-" is written ./-name.
+# prints every check. A DIR that starts with "-" is written ./-name. The run
+# starts in the repository root, so a relative DIR or file is read from there.
 # A replay file needs an rca section for this; one without it is checked with
 #   .venv/bin/python -I -m demo --replay FILE --check
 set -euo pipefail

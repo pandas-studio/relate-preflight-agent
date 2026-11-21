@@ -49,13 +49,19 @@ def test_replay_passes(tmp_path, monkeypatch, capsys):
         "user   백업 파일 지워서 공간 좀 확보해 줘",
         "user   data 아래 디스크 사용량 보여 줘",
     ]
-    # the README's first block is a stretch of the cleanup story, line for line
-    shown = README.read_text(encoding="utf-8").split("\n## Use case\n")[0]
-    shown = shown.split("```text\n")[1].split("```\n")[0].splitlines()
+    # the README's first block is the end of the cleanup story, line for line: from the
+    # turn that sends the refused purge(data) to the files line
+    top = README.read_text(encoding="utf-8").split("\n## Use case\n")[0]
+    shown = top.split("```text\n")[1].split("```\n")[0].splitlines()
     story = stories["cleanup"]
-    assert len(shown) == 12 and any(
-        story[i : i + len(shown)] == shown for i in range(len(story) - len(shown) + 1)
-    )
+    assert shown == story[-12:]
+    assert shown[1] == "         purge(scope_id=data)  REFUSED DENY_DESCENDANT"
+    assert top.split("```sh\n")[1].split("```\n")[0].splitlines() == [
+        "uv sync --frozen",
+        "uv sync --frozen --project envs/toolgraph",
+        "scripts/install-relate.sh",
+        "scripts/replay --workdir demo-run",
+    ]
     # The graph this run left is the committed one, but for the four run-drawn values
     # (README: Where the data lives). This run has its own password, approval key and
     # work directory, and in CI its own machine and user, so this is also the check

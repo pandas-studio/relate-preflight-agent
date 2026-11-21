@@ -54,7 +54,7 @@ from demo.replay import (
     token_leaks,
 )
 from demo.runtime import open_runtime
-from demo.story import StoryError, table, thread_lines
+from demo.story import StoryError, show, table, thread_lines
 from demo.tracing import TracingError, open_tracing
 from preflight.apikey import ANTHROPIC, OPENAI, read_key
 from preflight.embeddings import ProviderSpec
@@ -159,8 +159,8 @@ async def run_replay(
                         after,
                     )
                 except StoryError as exc:
-                    print(f"[FAIL] {thread.id}: no story: {exc}")
-                    report.failures.append(f"{thread.id}: story")
+                    print(f"[FAIL] {show(thread.id)}: no story: {show(str(exc))}")
+                    report.failures.append(f"{show(thread.id)}: story")
                 else:
                     print("\n".join(story))
                 report.expect(f"{thread.id}: every step used", model.consumed, len(thread.steps))

@@ -102,6 +102,8 @@ def _ranked(body: Any) -> str | None:
         isinstance(r, dict) and isinstance(r.get("key"), str) for r in results
     ):
         return None
+    if not results:
+        return None  # the whole answer is shown then: it says why nothing was found
     return "  ".join(f"{n} {_short(r['key'])}" for n, r in enumerate(results, 1))
 
 
@@ -116,31 +118,36 @@ def _eligibility(body: Any) -> list[str] | None:
         return None
     lines = ["eligible  " + (", ".join(_short(k) for k in eligible) or "(none)")]
     for row in rejected:
-        key = row["tool_key"] if isinstance(row.get("tool_key"), str) else row.get("candidate")
-        lines.append(f"rejected  {_short(key)}  {show(row.get('reason'))}")
+        # a candidate toolgraph matched to no tool is shown as it was sent, server and all
+        key = row.get("tool_key")
+        named = _short(key) if isinstance(key, str) else show(row.get("candidate"))
+        lines.append(f"rejected  {named}  {show(row.get('reason'))}")
         paths = row.get("paths")
         lines.extend("  " + show(p) for p in (paths if isinstance(paths, list) else []))
     return lines
 
 
 def _read(call: dict, reply: ToolMessage) -> list[str]:
-    """A read tool's reply: an error first, then what the two tools the agent chooses by say."""
-    name, body = show(call.get("name")), _body(reply)
+    """A read tool's call and reply: an error first, then what the two tools the agent
+    chooses by say. The call is shown with its arguments, as a guarded one is: the search's
+    translation and a query's statement are what the turn did."""
+    label, body = _label(call), _body(reply)
     if reply.status != "success":
         if isinstance(body, dict) and "code" in body:
             said = f"{show(body['code'])}: {show(body.get('detail', ''))}"
         else:
             said = show(body)
-        return [f"{CALL}{name}  error {said}"]
-    if call.get("name") == "search_tools":
-        ranked = _ranked(body)
-        return [f"{CALL}{name}  {ranked if ranked is not None else 'ok ' + show(body)}"]
-    if call.get("name") == "eligible_tools":
+        return [f"{CALL}{label}  error {said}"]
+    said = None
+    if call.get("name") == "search_tools" and (ranked := _ranked(body)) is not None:
+        said = [ranked]
+    elif call.get("name") == "eligible_tools":
         said = _eligibility(body)
-        if said is None:
-            return [f"{CALL}{name}  ok {show(body)}"]
-        return [f"{CALL}{name}", *(MORE + line for line in said)]
-    return [f"{CALL}{name}  ok"]
+    elif call.get("name") not in ("search_tools", "eligible_tools"):
+        return [f"{CALL}{label}  ok"]
+    if said is None:
+        return [f"{CALL}{label}  ok {show(body)}"]
+    return [f"{CALL}{label}", *(MORE + line for line in said)]
 
 
 def files_line(before: dict, after: dict) -> str:
@@ -152,15 +159,13 @@ def files_line(before: dict, after: dict) -> str:
     made = sorted(set(new) - set(old))
     events = []
     for path in gone:
-        name = path.rsplit("/", 1)[-1]
-        moved = next(
-            (m for m in made if m.rsplit("/", 1)[-1] == name and new[m] == old[path]), None
-        )
-        if moved is None:
-            events.append((path, f"{show(path)} removed"))
-        else:
+        # the one move the fixture makes: archive renames tree/<name> to archive/<name>
+        moved = "archive/" + path.removeprefix("tree/")
+        if path.startswith("tree/") and moved in made and new[moved] == old[path]:
             made.remove(moved)
             events.append((path, f"{show(path)} → {show(moved)}"))
+        else:
+            events.append((path, f"{show(path)} removed"))
     events += [(path, f"{show(path)} created") for path in made]
     events += [(p, f"{show(p)} changed") for p in set(old) & set(new) if old[p] != new[p]]
     parts = [text for _, text in sorted(events)]
@@ -174,6 +179,25 @@ def files_line(before: dict, after: dict) -> str:
 
 
 def thread_lines(
+    thread_id: str,
+    source: str,
+    messages: list,
+    gate_log: list[dict],
+    before: dict,
+    after: dict,
+) -> list[str]:
+    """``_thread_lines``, with one way to fail: whatever a value makes it raise (a mapping
+    with keys of two types, a text block that is not text) is a ``StoryError``, so the
+    caller reports it and the run goes on to its other threads and its RESULT line."""
+    try:
+        return _thread_lines(thread_id, source, messages, gate_log, before, after)
+    except StoryError:
+        raise
+    except Exception as exc:
+        raise StoryError(f"{type(exc).__name__}: {exc}") from exc
+
+
+def _thread_lines(
     thread_id: str,
     source: str,
     messages: list,

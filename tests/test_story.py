@@ -182,6 +182,29 @@ def test_values_that_do_not_describe_one_run_make_no_story(messages, gate_log, m
         lines(messages, gate_log)
 
 
+@pytest.mark.parametrize(
+    "messages, gate_log, error",
+    [
+        # arguments json.dumps cannot sort, on a call the gate answered
+        (
+            [
+                ai("", ("c1", "nope", {"a": {1: "x", "b": "y"}})),
+                reply("c1", "nope", {"code": "UNKNOWN_TOOL", "detail": "d"}, ok=False),
+            ],
+            [row("c1", "UNKNOWN_TOOL", tool=None)],
+            "TypeError: ",
+        ),
+        # a text block whose text is not a string
+        ([AIMessage(content=[{"type": "text", "text": 3}])], [], "TypeError: "),
+        # a gate log row that is not a row
+        ([CALL, ANSWER], [{"tool_call_id": "c1"}], "KeyError: "),
+    ],
+)
+def test_whatever_a_value_makes_the_story_raise_is_a_story_error(messages, gate_log, error):
+    with pytest.raises(StoryError, match=error):
+        lines(messages, gate_log)
+
+
 def test_search_and_eligibility_answers_read_as_ranks_and_verdicts():
     found = {"results": [{"key": "fixture::purge", "score": 0.5}, {"key": "disk_usage"}]}
     judged = {
@@ -194,7 +217,7 @@ def test_search_and_eligibility_answers_read_as_ranks_and_verdicts():
                 "paths": ["(purge_backups) -WRITES-> (b) -GOVERNED_BY-> (d:DENY)"],
             },
             {"candidate": "nope", "tool_key": None, "reason": "UNRESOLVED"},
-            {"candidate": "gone", "reason": "UNRESOLVED", "paths": None},
+            {"candidate": "other::gone", "reason": "UNRESOLVED", "paths": None},
         ],
     }
     out = lines(
@@ -208,14 +231,15 @@ def test_search_and_eligibility_answers_read_as_ranks_and_verdicts():
         ]
     )
     assert out[1:-1] == [
-        "         search_tools  1 purge  2 disk_usage",
-        "         eligible_tools",
+        "         search_tools(query=q)",
+        "           1 purge  2 disk_usage",
+        "         eligible_tools(candidates=[])",
         "           eligible  purge",
         "           rejected  purge_backups  DENY_VIOLATION",
         "             (purge_backups) -WRITES-> (b) -GOVERNED_BY-> (d:DENY)",
         "           rejected  nope  UNRESOLVED",
-        "           rejected  gone  UNRESOLVED",
-        "         get_schema  ok",
+        "           rejected  other::gone  UNRESOLVED",
+        "         get_schema()  ok",
     ]
 
 
@@ -227,26 +251,39 @@ def test_search_and_eligibility_answers_read_as_ranks_and_verdicts():
             "search_tools",
             {"code": "SEARCH_FAILED", "detail": "reader gone"},
             False,
-            "search_tools  error SEARCH_FAILED: reader gone",
+            "search_tools(query=백업, k=[1])  error SEARCH_FAILED: reader gone",
         ),
-        ("read_cypher", "Error: boom", False, "read_cypher  error Error: boom"),
+        ("read_cypher", "Error: boom", False, "read_cypher(query=백업, k=[1])  error Error: boom"),
         (
             "eligible_tools",
             [{"type": "text", "text": "not json"}],
             False,
-            "eligible_tools  error not json",
+            "eligible_tools(query=백업, k=[1])  error not json",
         ),
         # a success without the expected keys is shown whole, not dropped
-        ("search_tools", {"hits": []}, True, 'search_tools  ok {"hits": []}'),
+        ("search_tools", {"hits": []}, True, 'search_tools(query=백업, k=[1])  ok {"hits": []}'),
+        # no result: the answer's diagnosis is the thing to read
+        (
+            "search_tools",
+            {"results": [], "diagnosis": "empty index"},
+            True,
+            'search_tools(query=백업, k=[1])  ok {"diagnosis": "empty index", "results": []}',
+        ),
         ("search_tools", {"results": [{"score": 1}]}, True, None),
-        ("eligible_tools", {"eligible": "all"}, True, 'eligible_tools  ok {"eligible": "all"}'),
-        ("eligible_tools", "plain", True, "eligible_tools  ok plain"),
+        (
+            "eligible_tools",
+            {"eligible": "all"},
+            True,
+            'eligible_tools(query=백업, k=[1])  ok {"eligible": "all"}',
+        ),
+        ("eligible_tools", "plain", True, "eligible_tools(query=백업, k=[1])  ok plain"),
+        ("read_cypher", {"rows": [{"n": 1}]}, True, "read_cypher(query=백업, k=[1])  ok"),
     ],
 )
 def test_a_read_reply_that_is_an_error_or_another_shape_is_still_shown(name, body, ok, line):
-    out = lines([ai("", ("r", name, {})), reply("r", name, body, ok=ok)])
+    out = lines([ai("", ("r", name, {"query": "백업", "k": [1]})), reply("r", name, body, ok=ok)])
     if line is None:
-        line = f"{name}  ok " + json.dumps(body)
+        line = f"{name}(query=백업, k=[1])  ok " + json.dumps(body)
     assert out[1:-1] == ["         " + line]
 
 
@@ -256,6 +293,10 @@ def test_a_read_reply_that_is_an_error_or_another_shape_is_still_shown(name, bod
         ({"tree/a": "a"}, {"archive/a": "a"}, "tree/a → archive/a"),
         ({"tree/a": "a"}, {"archive/a": "b"}, "archive/a created · tree/a removed"),
         ({"tree/a": "a"}, {"archive/b": "a"}, "archive/b created · tree/a removed"),
+        # only tree/<name> to archive/<name> is called a move
+        ({"tree/a": "a"}, {"other/a": "a"}, "other/a created · tree/a removed"),
+        ({"x/a": "a"}, {"archive/a": "a"}, "archive/a created · x/a removed"),
+        ({"tree/d/a": "a"}, {"archive/d/a": "a"}, "tree/d/a → archive/d/a"),
         ({"tree/a": "a", "tree/b": "b"}, {"tree/b": "b"}, "tree/a removed · 1 unchanged"),
         ({"tree/a": "a"}, {"tree/a": "a", "tree/c": "c"}, "tree/c created · 1 unchanged"),
         ({"tree/a": "a"}, {"tree/a": "A"}, "tree/a changed"),

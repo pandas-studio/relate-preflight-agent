@@ -103,7 +103,7 @@ scripts/replay --workdir demo-run
 
 It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). When the servers have stopped it builds the run's root-cause-analysis store in `demo-run/rca`.
 
-For each conversation it prints the request, the model's turns, and every call with its outcome: `ran` and the result, `REFUSED` with the gate's code, its reason and the graph evidence, or `FAILED` when the fixture server turned the call down. A `files` line says what changed on disk. The three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
+For each conversation it prints the request, the model's turns, and every call with its outcome: `ran` and the result, `REFUSED` with the gate's code, its reason and, for a policy refusal, the graph evidence, or `FAILED` for an error after the call reached the fixture server. A `files` line says what changed on disk. The three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
 
 ```text
 checks: 38 ok (--verbose prints each)

@@ -28,10 +28,11 @@ def tree(tmp_path) -> Path:
 
 
 def _interpreter(tree: Path, mode: int = 0o755) -> Path:
-    """A ``.venv/bin/python`` that writes its arguments, one per line, to ``<tree>/called``."""
+    """A ``.venv/bin/python`` that writes its arguments, one per line, to ``<tree>/called``,
+    and the directory it was started in to ``<tree>/cwd``."""
     python = tree / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
-    python.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{tree}/called"\n')
+    python.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{tree}/called"\npwd > "{tree}/cwd"\n')
     python.chmod(mode)
     return python
 
@@ -87,6 +88,8 @@ def test_it_passes_its_arguments_on_in_any_order(tree, args, passed):
     else:
         assert file == passed[0]
     assert rest == passed[1:]
+    # a relative directory or file is read from the repository root, where the run starts
+    assert Path((tree / "cwd").read_text().strip()).resolve() == tree.resolve()
 
 
 @pytest.mark.parametrize(
