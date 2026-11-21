@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import logging
 import os
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import warnings
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,6 +116,9 @@ def test_attribute_reads_what_each_checkpoint_added_to_its_parent():
     ]
     added = attribute(hist)
     assert added["2"].gate_log == [] and added["4"].gate_log == rows
+    # a thread that stops on a turn with calls: nothing answered them, nothing to record
+    stopped = attribute([cp("1", None, [H]), cp("2", "1", [H, A])])
+    assert [m.id for m in stopped["2"].messages] == ["a"] and stopped["2"].gate_log == []
 
 
 @pytest.mark.parametrize(
@@ -314,6 +319,8 @@ def test_link_evidence_matches_pairs_and_paths():
     ]
     for code in ("ALLOW", "MULTI_CALL", "INVALID_CALL", "GRAPH_CHANGED"):
         assert link_evidence(row("c", code), GRAPH) == []
+    # refused for another reason than a policy (not granted, not listed): no path to link
+    assert link_evidence(row("c", "TOOL_NOT_ELIGIBLE", "fixture::purge_backups"), GRAPH) == []
 
 
 def test_call_names_refuses_a_reused_call_id():
@@ -334,8 +341,8 @@ def test_call_names_refuses_a_reused_call_id():
             "fixture::purge_backups",
             [{"path": PATH.replace("backups-deny", "protected-deny")}],
         ),
-        row("c", "TOOL_NOT_ELIGIBLE", "fixture::purge_backups", []),
         row("c", "DENY_DESCENDANT", "fixture::purge", []),
+        row("c", "DENY_ANCESTOR", "fixture::purge", []),
         row(
             "c",
             "DENY_DESCENDANT",
@@ -431,6 +438,35 @@ def test_document_checks_every_reference():
     kept = document("t", lossy, added, GRAPH)["steps"]
     assert [s["projection_lossy"] for s in kept] == [None, True, False]
     assert expected_counts([doc])["Call"] == 1 and expected_counts([doc])["CAUSED_BY"] == 2
+    # toolgraph rejecting a candidate it resolved to no tool is an answer, not a missing
+    # reference: kept with its reason, linked to no tool
+    asked = AIMessage("", id="e", tool_calls=[{"id": "e1", "name": "eligible_tools", "args": {}}])
+
+    def judged(*rejected):
+        return ToolMessage(
+            json.dumps({"eligible": ["fixture::archive"], "rejected": list(rejected)}),
+            tool_call_id="e1",
+            id="et",
+            name="eligible_tools",
+            status="success",
+        )
+
+    unknown = {"candidate": "fixture::missing", "tool_key": None, "reason": "TOOL_NOT_FOUND"}
+    denied = {"candidate": "purge", "tool_key": "fixture::purge", "reason": "DENY_VIOLATION"}
+    answers = {"1": Added([H]), "2": Added([asked]), "3": Added([judged(unknown, denied)])}
+    got = document("t", trace("1", "2", "3"), answers, GRAPH)
+    assert got["unresolved"] == [
+        {"step_id": "3", "candidate": "fixture::missing", "reason": "TOOL_NOT_FOUND"}
+    ]
+    assert [(j["key"], j["eligible"], j["reason"]) for j in got["judged"]] == [
+        ("fixture::archive", True, None),
+        ("fixture::purge", False, "DENY_VIOLATION"),
+    ]
+    counted = expected_counts([got])
+    assert (counted["Unresolved"], counted["JUDGED_UNRESOLVED"], counted["JUDGED"]) == (1, 1, 2)
+    gone = {"candidate": "x", "tool_key": "fixture::gone", "reason": "DENY_VIOLATION"}
+    with pytest.raises(RcaError, match="eligible_tools names 'fixture::gone'"):
+        document("t", trace("1", "2", "3"), answers | {"3": Added([judged(gone)])}, GRAPH)
     search = ToolMessage(
         '{"results": [{"key": "fixture::nowhere", "score": 1}]}',
         tool_call_id="s",
@@ -445,6 +481,14 @@ def test_document_checks_every_reference():
             "not a tool",
         ),
         ({"1": Added(), "2": Added()}, "not the thread's checkpoints"),
+        (  # a row for another tool than the one the model called
+            {"1": Added([H]), "2": Added([A]), "3": Added([T], [row("c1", tool="fixture::purge")])},
+            "is for 'fixture::purge', but the model called 'archive'",
+        ),
+        (  # a row with no tool, under a code the guarded node always logs with one
+            {"1": Added([H]), "2": Added([A]), "3": Added([T], [row("c1", "DENY_ANCESTOR", None)])},
+            r"c1 \(DENY_ANCESTOR\) names no tool",
+        ),
     ]
     for added, message in bad:
         with pytest.raises(RcaError, match=message):
@@ -488,11 +532,13 @@ def test_build_writes_what_the_documents_say(run):
         "Task": 5,
         "Call": 12,
         "Evidence": 3,
+        "Unresolved": 0,
         "IN_RUN": 45,
         "CAUSED_BY": 41,
         "ASKED": 5,
         "SUGGESTED": 15,
         "JUDGED": 4,  # eligible_tools in cleanup: 3 eligible, 1 rejected
+        "JUDGED_UNRESOLVED": 0,
         "MADE": 12,
         "OF": 7,
         "BLOCKED_BY": 3,
@@ -709,6 +755,7 @@ def test_several_evidence_pairs_stay_pairs_and_count_one_refusal(tmp_path):
         "tasks": [],
         "suggested": [],
         "judged": [],
+        "unresolved": [],
         "calls": [
             {
                 "step_id": "s1",
@@ -739,6 +786,93 @@ def test_several_evidence_pairs_stay_pairs_and_count_one_refusal(tmp_path):
         {"policy": "backups-deny", "refusals": 1, "threads": ["t"]},
         {"policy": "protected-deny", "refusals": 1, "threads": ["t"]},
     ]
+
+
+@pytest.mark.relate
+def test_a_refusal_is_explained_by_its_own_request_not_an_earlier_one(tmp_path):
+    """Two requests in one thread. Before the first, search ranked the tool first and
+    toolgraph called it eligible; before the second, search ranked it third and toolgraph
+    rejected it. The refusal after the second request reports only the second's."""
+    from demo.snapshot import SNAPSHOT
+    from preflight.paths import RELATE_BIN, os_env
+    from preflight.rca import QUERIES
+
+    store = tmp_path / "store"
+    subprocess.run(
+        [str(RELATE_BIN), "clone", str(SNAPSHOT), str(store)],
+        env=os_env(),
+        check=True,
+        capture_output=True,
+    )
+    purge = "fixture::purge"
+    names = ("agent", "tools", "agent", "tools", "tools", "guarded")
+    doc = {
+        "run": "two-requests",
+        "trace_id": "trace-9",
+        "steps": [
+            {
+                "step_id": f"s{i}",
+                "seq": i,
+                "name": name,
+                "status": "ok",
+                "error_msg": None,
+                "projection_lossy": False,
+            }
+            for i, name in enumerate(names)
+        ],
+        "edges": [{"src": f"s{i}", "dst": f"s{i - 1}", "origin": "o"} for i in range(1, 6)],
+        "tasks": [
+            {"step_id": "s0", "message_id": "h1", "text": "first"},
+            {"step_id": "s2", "message_id": "h2", "text": "second"},
+        ],
+        "suggested": [
+            {"step_id": "s1", "key": purge, "rank": 1, "score": 0.9},
+            {"step_id": "s3", "key": purge, "rank": 3, "score": 0.5},
+        ],
+        "judged": [
+            {"step_id": "s1", "key": purge, "eligible": True, "reason": None},
+            {"step_id": "s4", "key": purge, "eligible": False, "reason": "DENY_VIOLATION"},
+        ],
+        "unresolved": [
+            {"step_id": "s4", "candidate": "fixture::missing", "reason": "TOOL_NOT_FOUND"}
+        ],
+        "calls": [
+            {
+                "step_id": "s5",
+                "tool_call_id": "c1",
+                "name": "purge",
+                "tool": purge,
+                "code": "DENY_DESCENDANT",
+                "executed": False,
+                "evidence": [{"at": "demo://resource/data-protected", "policy": "protected-deny"}],
+            }
+        ],
+    }
+    path = tmp_path / "doc.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    _write(store, LOAD, doc=path)
+    assert counts(store) == expected_counts([doc])
+    assert _query(store, QUERIES["requests"][1]) == [
+        {
+            "thread": "two-requests",
+            "step": 5,
+            "request": "second",
+            "name": "purge",
+            "code": "DENY_DESCENDANT",
+            "search_rank": 3,
+            "eligible": [False],
+            "reasons": ["DENY_VIOLATION"],
+        }
+    ]
+    # the run keeps its thread id and its trace id apart
+    assert _query(store, "MATCH (r:Run) RETURN r.thread_id AS thread, r.trace_id AS trace") == [
+        {"thread": "two-requests", "trace": "trace-9"}
+    ]
+    assert _query(
+        store,
+        "MATCH (s:Step)-[:JUDGED_UNRESOLVED]->(u:Unresolved) "
+        "RETURN s.step_id AS step, u.candidate AS candidate, u.reason AS reason",
+    ) == [{"step": "s4", "candidate": "fixture::missing", "reason": "TOOL_NOT_FOUND"}]
 
 
 def _write_plain(store, statement):
@@ -981,9 +1115,10 @@ def test_an_interrupt_right_after_the_rename_leaves_the_published_store(run, tmp
 
 
 @pytest.mark.relate
-def test_a_cleanup_that_fails_after_publishing_is_a_warning_not_a_failure(
-    run, tmp_path, monkeypatch
+def test_a_cleanup_that_fails_after_publishing_is_logged_not_raised(
+    run, tmp_path, monkeypatch, caplog
 ):
+    """Not even where warnings are errors: the store is published, the build succeeded."""
     import preflight.rca as rca_module
 
     copy = copy_of(run, tmp_path)
@@ -992,11 +1127,16 @@ def test_a_cleanup_that_fails_after_publishing_is_a_warning_not_a_failure(
         raise OSError(errno.EACCES, "Permission denied", str(path))
 
     monkeypatch.setattr(rca_module.shutil, "rmtree", cannot_remove)
-    with pytest.warns(RuntimeWarning, match="was left behind and could not be removed") as w:
+    with warnings.catch_warnings(), caplog.at_level(logging.WARNING, logger="preflight.rca"):
+        warnings.simplefilter("error", RuntimeWarning)
+        warnings.simplefilter("error", UserWarning)
         rca = build(copy)
     (left,) = copy.glob(".rca-*")
-    ours = [str(x.message) for x in w if x.category is RuntimeWarning]
-    assert len(ours) == 1 and str(left) in ours[0], [str(x.message) for x in w]
+    logged = [r.getMessage() for r in caplog.records if r.name == "preflight.rca"]
+    assert logged == [
+        f"{left} was left behind and could not be removed: "
+        f"[Errno {errno.EACCES}] Permission denied: '{left}'"
+    ]
     assert rca == copy / "rca" and counts(rca)["Run"] == 4
 
 

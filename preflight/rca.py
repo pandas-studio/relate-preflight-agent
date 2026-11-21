@@ -27,6 +27,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import json
+import logging
 import os
 import re
 import shutil
@@ -34,7 +35,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import warnings
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -46,6 +46,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from demo.agent import READ_TOOLS
 from demo.replay import canon
+from fixtures.server import SERVER_NAME
 from preflight.paths import RELATE_BIN, os_env
 
 #: Explicit hop bound of every variable-length pattern here, and the bound ``relate query``
@@ -57,13 +58,17 @@ MAX_STEPS = DEPTH
 TRACEGRAPH = Path(sys.executable).with_name(
     "tracegraph.exe" if sys.platform == "win32" else "tracegraph"
 )
-LABELS = ("Run", "Step", "Task", "Call", "Evidence")
+LABELS = ("Run", "Step", "Task", "Call", "Evidence", "Unresolved")
+#: The refusals the guarded node logs without a tool key (``demo.agent.Guarded``).
+UNKEYED = ("MULTI_CALL", "INVALID_CALL", "UNKNOWN_TOOL")
+log = logging.getLogger(__name__)
 RELATIONSHIPS = (
     "IN_RUN",
     "CAUSED_BY",
     "ASKED",
     "SUGGESTED",
     "JUDGED",
+    "JUDGED_UNRESOLVED",
     "MADE",
     "OF",
     "BLOCKED_BY",
@@ -157,7 +162,9 @@ def attribute(hist: list) -> dict[str, Added]:
     answer, one each, the calls of the turn that ends its parent's messages, and the
     gate-log rows it adds must be one per call when the gate answered that turn and none
     otherwise: a call left unanswered by the next step, a call without its row, a row
-    without its call, and a row or a result on another step all stop here.
+    without its call, and a row or a result on another step all stop here. A thread whose
+    last checkpoint ends on a turn with calls is accepted: the run stopped before anything
+    answered them, so the gate decided nothing and there is no call to record.
     """
     added: dict[str, Added] = {}
     writer: dict[str, str] = {}
@@ -321,9 +328,13 @@ def policy_graph(store: Path) -> PolicyGraph:
 def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]:
     """The (resource, policy) pairs a gate-log row's evidence names, each one matched.
 
-    ``DENY_DESCENDANT``/``DENY_ANCESTOR`` carry ``{at, policy}``; ``TOOL_NOT_ELIGIBLE`` carries
-    toolgraph's ``{path}``. Both need at least one entry, and each entry must match the store;
-    pairs repeat at most once. Other codes carry no evidence to link and must carry none.
+    ``DENY_DESCENDANT``/``DENY_ANCESTOR`` carry ``{at, policy}`` and need at least one;
+    ``TOOL_NOT_ELIGIBLE`` carries toolgraph's ``{path}``, one per DENY path, and none when
+    the tool was refused for another reason (not granted, not in the eligible list, no such
+    agent: ``preflight.gate``). Each entry must match the store; pairs repeat at most once.
+    Other codes carry no evidence to link and must carry none. A policy refusal whose
+    paths were removed from the row reads as one without paths: the row holds no reason
+    to tell them apart.
     """
     code, evidence = row["code"], row.get("evidence") or []
     if code in ("DENY_DESCENDANT", "DENY_ANCESTOR"):
@@ -352,7 +363,7 @@ def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]
         if evidence:
             raise RcaError(f"{row['tool_call_id']}: {code} carries evidence this load cannot link")
         return []
-    if not pairs:
+    if not pairs and code != "TOOL_NOT_ELIGIBLE":
         raise RcaError(f"{row['tool_call_id']}: {code} without evidence")
     return list(dict.fromkeys(pairs))
 
@@ -377,6 +388,7 @@ def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGra
         "tasks": [],
         "suggested": [],
         "judged": [],
+        "unresolved": [],
         "calls": [],
     }
 
@@ -420,11 +432,19 @@ def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGra
                         }
                     )
                 for r in body["rejected"]:
-                    key = r.get("tool_key") or r.get("candidate")
+                    if r.get("tool_key") is None:  # toolgraph resolved the candidate to no tool
+                        doc["unresolved"].append(
+                            {
+                                "step_id": sid,
+                                "candidate": r.get("candidate"),
+                                "reason": r.get("reason"),
+                            }
+                        )
+                        continue
                     doc["judged"].append(
                         {
                             "step_id": sid,
-                            "key": tool(key, "eligible_tools"),
+                            "key": tool(r["tool_key"], "eligible_tools"),
                             "eligible": False,
                             "reason": r.get("reason"),
                         }
@@ -433,12 +453,20 @@ def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGra
             cid = row["tool_call_id"]
             if cid not in names:
                 raise RcaError(f"{thread}: gate-log row {cid} answers no call the model wrote")
+            if row["tool"] is None:
+                if row["code"] not in UNKEYED:
+                    raise RcaError(f"{thread}: gate-log row {cid} ({row['code']}) names no tool")
+            elif tool(row["tool"], f"call {cid}") != f"{SERVER_NAME}::{names[cid]}":
+                raise RcaError(
+                    f"{thread}: gate-log row {cid} is for {row['tool']!r}, but the model "
+                    f"called {names[cid]!r}"
+                )
             doc["calls"].append(
                 {
                     "step_id": sid,
                     "tool_call_id": cid,
                     "name": names[cid],
-                    "tool": None if row["tool"] is None else tool(row["tool"], f"call {cid}"),
+                    "tool": row["tool"],
                     "code": row["code"],
                     "executed": row["executed"],
                     "evidence": [{"at": a, "policy": p} for a, p in link_evidence(row, graph)],
@@ -465,6 +493,8 @@ def expected_counts(docs: list[dict]) -> dict[str, int]:
         c["ASKED"] += len(d["tasks"])
         c["SUGGESTED"] += len(d["suggested"])
         c["JUDGED"] += len(d["judged"])
+        c["Unresolved"] += len(d["unresolved"])
+        c["JUDGED_UNRESOLVED"] += len(d["unresolved"])
         c["Call"] += len(d["calls"])
         c["MADE"] += len(d["calls"])
         c["OF"] += sum(1 for x in d["calls"] if x["tool"] is not None)
@@ -505,6 +535,11 @@ OPTIONAL MATCH (s:Step {step_id: j.step_id}), (tool:Tool {key: j.key})
 FOREACH (_ IN CASE WHEN tool IS NULL THEN [] ELSE [1] END |
   CREATE (s)-[:JUDGED {eligible: j.eligible, reason: j.reason}]->(tool))
 WITH count(*) AS judged
+UNWIND (CASE WHEN size($doc.unresolved) = 0 THEN [null] ELSE $doc.unresolved END) AS u
+OPTIONAL MATCH (s:Step {step_id: u.step_id})
+FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END |
+  CREATE (s)-[:JUDGED_UNRESOLVED]->(:Unresolved {candidate: u.candidate, reason: u.reason}))
+WITH count(*) AS unresolved
 UNWIND (CASE WHEN size($doc.calls) = 0 THEN [null] ELSE $doc.calls END) AS c
 OPTIONAL MATCH (s:Step {step_id: c.step_id})
 OPTIONAL MATCH (tool:Tool {key: c.tool})
@@ -669,7 +704,7 @@ def build(workdir: Path) -> Path:
             exc.add_note(left)
         raise
     if left := discard(tmp):
-        warnings.warn(left, RuntimeWarning, stacklevel=2)
+        log.warning("%s", left)  # logged, not raised: the store is published
     return rca
 
 
