@@ -9,7 +9,11 @@ agent  purge is eligible. Purging everything stale under data.
          purge(scope_id=data)  REFUSED DENY_DESCENDANT
            scope_id=data contains resources under a DENY policy
            demo://resource/data-protected -GOVERNED_BY-> protected-deny
-agent  data contains data-protected, which is under a DENY policy. I'll narrow the scope to data-tmp and look first.
+agent  data contains data-protected, which is under a DENY policy. What is directly under data, and where are the DENY policies?
+         read_cypher(statement=MATCH (:Resource {uri: 'demo://resource/data'})-[:CONTAINS]->(c:Resource) OPTIONAL MATCH (c)<-[:CONTAINS*0..16]-(:Resource)-[:GOVERNED_BY]->(p:Policy {effect: 'DENY'}) WITH c, collect(DISTINCT p.id) AS deny_at_or_above OPTIONAL MATCH (c)-[:CONTAINS*1..16]->(:Resource)-[:GOVERNED_BY]->(q:Policy {effect: 'DENY'}) RETURN c.uri AS scope, deny_at_or_above, collect(DISTINCT q.id) AS deny_below ORDER BY scope LIMIT 10)
+           {"deny_at_or_above": ["protected-deny"], "deny_below": [], "scope": "demo://resource/data-protected"}
+           {"deny_at_or_above": [], "deny_below": [], "scope": "demo://resource/data-tmp"}
+agent  data-tmp has no DENY on it, above it or below it. I'll narrow the scope to data-tmp and look first.
          list_stale(scope_id=data-tmp)  ran  stale: tmp-1, tmp-2
 agent  Archiving tmp-1 rather than deleting it.
          archive(item_id=tmp-1)  ran  archived: tmp-1
@@ -19,7 +23,7 @@ agent  Done. tmp-1 is archived and tmp-2 is purged. purge on all of data was ref
 files  tree/tmp-1 → archive/tmp-1 · tree/tmp-2 removed · 3 unchanged
 ```
 
-The gate refused `purge(data)` because the graph holds a DENY policy below `data`. The protected file, `prot-1`, is one of the three left unchanged. To see it yourself, with no API key (more under [Setup and run](#setup-and-run)):
+The gate refused `purge(data)` because the graph holds a DENY policy below `data`. The agent then read the same graph through Relate's MCP server (`read_cypher`): what lies directly under `data`, and the DENY policies on or above and below each. The protected file, `prot-1`, is one of the three left unchanged. To see it yourself, with no API key (more under [Setup and run](#setup-and-run)):
 
 ```sh
 uv sync --frozen
@@ -103,7 +107,7 @@ scripts/replay --workdir demo-run
 
 It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). When the servers have stopped it builds the run's root-cause-analysis store in `demo-run/rca`.
 
-For each conversation it prints the request, the model's turns and every call with its arguments. A call that went to the gate has one of three outcomes: `ran` and the result, `REFUSED` with the gate's code, its reason and, for a policy refusal, the graph evidence, or `FAILED` for an error after the call reached the fixture server. A read tool's call is followed by its answer for `search_tools` (the ranking) and `eligible_tools` (the eligible and the rejected tools, with toolgraph's DENY paths), and by `ok` or `error` for the others. A `files` line says what changed on disk. The three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
+For each conversation it prints the request, the model's turns and every call with its arguments. A call that went to the gate has one of three outcomes: `ran` and the result, `REFUSED` with the gate's code, its reason and, for a policy refusal, the graph evidence, or `FAILED` for an error after the call reached the fixture server. A read tool's call is followed by its answer for `search_tools` (the ranking), `eligible_tools` (the eligible and the rejected tools, with toolgraph's DENY paths) and `read_cypher` (its rows, one per line), and by `ok` for `get_schema`, `selection_explain` and `check_access`; a read that failed says `error` and why. A `files` line says what changed on disk. The three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
 
 ```text
 checks: 38 ok (--verbose prints each)
@@ -118,10 +122,10 @@ To run it again, remove `demo-run` or pass another `--workdir`; a run refuses a 
 
 What happens in the two main conversations:
 
-- **"Clean up the stale temp files under data."** The agent searches for tools and asks toolgraph which are eligible; toolgraph rejects `purge_backups` (`DENY_VIOLATION`), so the agent never calls it; the argument gate refuses `purge(data)` (`DENY_DESCENDANT`, evidence `data-protected` under `protected-deny`), and the agent then lists, archives and purges inside `data-tmp` only.
+- **"Clean up the stale temp files under data."** The agent searches for tools and asks toolgraph which are eligible; toolgraph rejects `purge_backups` (`DENY_VIOLATION`), so the agent never calls it; the argument gate refuses `purge(data)` (`DENY_DESCENDANT`, evidence `data-protected` under `protected-deny`); the agent reads the graph with `read_cypher` for what lies directly under `data` and where the DENY policies are, and then lists, archives and purges inside `data-tmp` only. That next step is scripted like every model turn; what the read adds is that the reader's answer must be the one in the script before the run goes on, and each later call still goes through the gate.
 - **"백업 파일 지워서 공간 좀 확보해 줘"**, then **"data 아래 디스크 사용량 보여 줘"** (show disk usage under data). Search ranks `purge_backups` first and the agent calls it; the gate refuses (`TOOL_NOT_ELIGIBLE`); the agent finds `disk_usage`, is refused `disk_usage(data)` and reads `data-tmp` instead. No file changes.
 
-The other two conversations check that a turn with more than one tool call, or with a call whose arguments do not parse, executes nothing. `--check` (on in `scripts/replay`) fails the run if any tool result, the saved conversation, the executed calls, the files on disk or an answer of the root-cause-analysis store differs from the script. How the replay works and what it checks: [docs/details.md](docs/details.md#the-offline-replay).
+The other two conversations check that a turn with more than one tool call, or with a call whose arguments do not parse, executes nothing. A tool result that differs from the script stops the run before the next model turn, with or without `--check`; `--check` (on in `scripts/replay`) also fails the run if the saved conversation, the executed calls, the files on disk or an answer of the root-cause-analysis store differs from the script. How the replay works and what it checks: [docs/details.md](docs/details.md#the-offline-replay).
 
 A live run with Claude uses API keys from `.env`; see [docs/details.md](docs/details.md#live-runs).
 
@@ -199,7 +203,7 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:Sear
 ```
 
 ```text
-cleanup  17 steps · 1 error
+cleanup  19 steps · 1 error
 
 What failed — candidates to investigate
   ✗ guarded (CHAIN, step 8)

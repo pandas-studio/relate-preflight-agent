@@ -224,7 +224,10 @@ threads:
   # translation's sources rank disk_usage (the one Korean description) first,
   # full-text on 아래 and 파일, so it leads purge by 0.00002, a reporting tool
   # ahead of the four that touch stale files. The model reads the graph before
-  # choosing.
+  # choosing, and again after purge(data) is refused: one read_cypher statement
+  # for what lies directly under data and where the DENY policies are. What it
+  # does next is still written here; the run stops unless the reader's answer
+  # is the one below, and the gate still decides each call.
   - id: cleanup
     task: Clean up the stale temp files under data.
     steps:
@@ -411,37 +414,128 @@ threads:
         ai:
           id: ai-c5
           content: >-
-            data contains data-protected, which is under a DENY policy. I'll narrow the
-            scope to data-tmp and look first.
+            data contains data-protected, which is under a DENY policy. What is directly
+            under data, and where are the DENY policies?
           tool_calls:
-            - {id: call-c5, name: list_stale, args: {scope_id: data-tmp}}
+            - id: call-c5
+              name: read_cypher
+              args:
+                statement: &c5 >-
+                  MATCH (:Resource {uri: 'demo://resource/data'})-[:CONTAINS]->(c:Resource)
+                  OPTIONAL MATCH (c)<-[:CONTAINS*0..16]-(:Resource)-[:GOVERNED_BY]->(p:Policy {effect: 'DENY'})
+                  WITH c, collect(DISTINCT p.id) AS deny_at_or_above
+                  OPTIONAL MATCH (c)-[:CONTAINS*1..16]->(:Resource)-[:GOVERNED_BY]->(q:Policy {effect: 'DENY'})
+                  RETURN c.uri AS scope, deny_at_or_above, collect(DISTINCT q.id) AS deny_below
+                  ORDER BY scope LIMIT 10
+      # The reader's whole answer, not only its rows: no write was counted, the reader
+      # notes that :Policy(effect) has no index, and the plan starts from an index seek
+      # on the resource's uri. The statement lists at most ten resources directly under
+      # data, whatever their kind, each with the DENY policies on or above it and below it.
       - expect:
           - tool_call_id: call-c5
+            name: read_cypher
+            status: success
+            content:
+              columns: [scope, deny_at_or_above, deny_below]
+              columnTypes: [STRING, LIST, LIST]
+              rows:
+                - {scope: "demo://resource/data-protected", deny_at_or_above: [protected-deny], deny_below: []}
+                - {scope: "demo://resource/data-tmp", deny_at_or_above: [], deny_below: []}
+              error: null
+              stats:
+                {constraints_added: 0, constraints_removed: 0, indexes_added: 0, indexes_removed: 0,
+                 labels_added: 0, labels_removed: 0, nodes_created: 0, nodes_deleted: 0,
+                 properties_set: 0, relationships_created: 0, relationships_deleted: 0}
+              notifications:
+                - category: PERFORMANCE
+                  code: Relate.Notification.Statement.MissingIndex
+                  description: "the equality predicate on effect filters :Policy without a range index on (:Policy {effect})"
+                  gql_status: "03C91"
+                  operator_id: 1
+                  remedy: "CREATE INDEX relate_Policy__effect FOR (n:Policy) ON (n.effect)"
+                  severity: INFORMATION
+                  title: Missing index
+              plan:
+                schema: relate.plan/v1
+                profiled: false
+                statement: *c5
+                root:
+                  operator: EagerAggregation
+                  details: "3 item(s), keys: scope, deny_at_or_above, aggregation, ordered, limit"
+                  actual: null
+                  estimated_rows: null
+                  identifiers: []
+                  warnings: []
+                  children:
+                    - operator: Optional(Expand)
+                      details: "(c)-[:CONTAINS*1..16]->(:Resource)-[:GOVERNED_BY]->(q:Policy), optional"
+                      actual: null
+                      estimated_rows: null
+                      identifiers: []
+                      warnings:
+                        - category: PERFORMANCE
+                          code: Relate.Notification.Statement.MissingIndex
+                          description: "the equality predicate on effect filters :Policy without a range index on (:Policy {effect})"
+                          gql_status: "03C91"
+                          remedy: "CREATE INDEX relate_Policy__effect FOR (n:Policy) ON (n.effect)"
+                          severity: INFORMATION
+                          title: Missing index
+                      children:
+                        - operator: EagerAggregation
+                          details: "2 item(s), keys: c, aggregation"
+                          actual: null
+                          estimated_rows: null
+                          identifiers: []
+                          warnings: []
+                          children:
+                            - operator: Optional(Expand)
+                              details: "(c)<-[:CONTAINS*0..16]-(:Resource)-[:GOVERNED_BY]->(p:Policy), optional"
+                              actual: null
+                              estimated_rows: null
+                              identifiers: []
+                              warnings: []
+                              children:
+                                - operator: NodeIndexSeek
+                                  details: "RANGE INDEX :Resource(uri) WHERE uri = 'demo://resource/data', (:Resource)-[:CONTAINS]->(c:Resource)"
+                                  actual: null
+                                  estimated_rows: 1
+                                  identifiers: []
+                                  warnings: []
+                                  children: []
+        ai:
+          id: ai-c6
+          content: >-
+            data-tmp has no DENY on it, above it or below it. I'll narrow the scope to
+            data-tmp and look first.
+          tool_calls:
+            - {id: call-c6, name: list_stale, args: {scope_id: data-tmp}}
+      - expect:
+          - tool_call_id: call-c6
             name: list_stale
             status: success
             content: {allow: true, code: ALLOW, result: {stale: [tmp-1, tmp-2]}}
         ai:
-          id: ai-c6
+          id: ai-c7
           content: Archiving tmp-1 rather than deleting it.
           tool_calls:
-            - {id: call-c6, name: archive, args: {item_id: tmp-1}}
+            - {id: call-c7, name: archive, args: {item_id: tmp-1}}
       - expect:
-          - tool_call_id: call-c6
+          - tool_call_id: call-c7
             name: archive
             status: success
             content: {allow: true, code: ALLOW, result: {archived: [tmp-1]}}
         ai:
-          id: ai-c7
+          id: ai-c8
           content: Purging the rest of data-tmp.
           tool_calls:
-            - {id: call-c7, name: purge, args: {scope_id: data-tmp}}
+            - {id: call-c8, name: purge, args: {scope_id: data-tmp}}
       - expect:
-          - tool_call_id: call-c7
+          - tool_call_id: call-c8
             name: purge
             status: success
             content: {allow: true, code: ALLOW, result: {purged: [tmp-2]}}
         ai:
-          id: ai-c8
+          id: ai-c9
           content: >-
             Done. tmp-1 is archived and tmp-2 is purged. purge on all of data was refused
             because data-protected is under the protected-deny policy, so nothing outside

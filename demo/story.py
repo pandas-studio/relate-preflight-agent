@@ -127,10 +127,26 @@ def _eligibility(body: Any) -> list[str] | None:
     return lines
 
 
+def _rows(body: Any) -> list[str] | None:
+    """A query's answer: each row on a line, as it came. An answer with no row is followed
+    by what the reader noted about the statement, which is where an empty result is
+    explained; an answer that carries an error says so first."""
+    rows = body.get("rows") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return None
+    lines = []
+    if body.get("error") is not None:
+        lines.append("error  " + show(body["error"]))
+    if rows:
+        return lines + [show(row) for row in rows]
+    notes = body.get("notifications")
+    return [*lines, "(no rows)", *(show(n) for n in (notes if isinstance(notes, list) else []))]
+
+
 def _read(call: dict, reply: ToolMessage) -> list[str]:
     """A read tool's call and reply: an error first, then what the two tools the agent
-    chooses by say. The call is shown with its arguments, as a guarded one is: the search's
-    translation and a query's statement are what the turn did."""
+    chooses by say, and the rows a query read. The call is shown with its arguments, as a
+    guarded one is: the search's translation and a query's statement are what the turn did."""
     label, body = _label(call), _body(reply)
     if reply.status != "success":
         if isinstance(body, dict) and "code" in body:
@@ -143,7 +159,9 @@ def _read(call: dict, reply: ToolMessage) -> list[str]:
         said = [ranked]
     elif call.get("name") == "eligible_tools":
         said = _eligibility(body)
-    elif call.get("name") not in ("search_tools", "eligible_tools"):
+    elif call.get("name") == "read_cypher":
+        said = _rows(body)
+    elif call.get("name") != "search_tools":
         return [f"{CALL}{label}  ok"]
     if said is None:
         return [f"{CALL}{label}  ok {show(body)}"]

@@ -453,9 +453,9 @@ def test_expected_gate_log_follows_routing():
     ]
     assert [(r["tool_call_id"], r["tool"], r["code"], r["executed"]) for r in cleanup] == [
         ("call-c4", "fixture::purge", "DENY_DESCENDANT", False),
-        ("call-c5", "fixture::list_stale", "ALLOW", True),
-        ("call-c6", "fixture::archive", "ALLOW", True),
-        ("call-c7", "fixture::purge", "ALLOW", True),
+        ("call-c6", "fixture::list_stale", "ALLOW", True),
+        ("call-c7", "fixture::archive", "ALLOW", True),
+        ("call-c8", "fixture::purge", "ALLOW", True),
     ]
     # search_tools is a read tool: its calls never reach the guarded node
     assert [(r["tool_call_id"], r["tool"], r["code"], r["executed"]) for r in ko] == [

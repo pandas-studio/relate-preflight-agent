@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import subprocess
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import ToolMessage
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 import demo.__main__ as demo_main
 import demo.tracing as demo_tracing
 from demo.__main__ import run_replay
+from demo.replay import load_replay
 from demo.snapshot import SNAPSHOT, differences, graph_dump
+from preflight.paths import RELATE_BIN, os_env
 from preflight.rca import QUERIES
 
 pytestmark = pytest.mark.relate
@@ -54,7 +60,7 @@ def test_replay_passes(tmp_path, monkeypatch, capsys):
     top = README.read_text(encoding="utf-8").split("\n## Use case\n")[0]
     shown = top.split("```text\n")[1].split("```\n")[0].splitlines()
     story = stories["cleanup"]
-    assert shown == story[-12:]
+    assert shown == story[-16:]
     assert shown[1] == "         purge(scope_id=data)  REFUSED DENY_DESCENDANT"
     assert top.split("```sh\n")[1].split("```\n")[0].splitlines() == [
         "uv sync --frozen",
@@ -181,6 +187,131 @@ def test_mutated_replay_fails(tmp_path, name, capsys):
     mutated.write_text(text.replace(old, new), encoding="utf-8")
     assert asyncio.run(run_replay(mutated, tmp_path / "run", check=True)) == 1
     assert "[FAIL]" in capsys.readouterr().out
+
+
+# What the reader answered the read_cypher turn that follows the refusal: the two rows
+# of the expectation, in the file's own text.
+C5_ROWS = (
+    '                - {scope: "demo://resource/data-protected", '
+    "deny_at_or_above: [protected-deny], deny_below: []}\n"
+    '                - {scope: "demo://resource/data-tmp", deny_at_or_above: [], deny_below: []}\n'
+)
+C5_MUTATIONS = {
+    # a value of one row: the DENY on data-protected left out
+    "value": C5_ROWS.replace("deny_at_or_above: [protected-deny]", "deny_at_or_above: []"),
+    # the same two rows in the other order
+    "order": "".join(reversed(C5_ROWS.splitlines(keepends=True))),
+}
+
+
+# With --check and without: the scripted model compares what it was given either way.
+@pytest.mark.parametrize("check", [True, False])
+@pytest.mark.parametrize("name", sorted(C5_MUTATIONS))
+def test_another_answer_to_the_graph_read_stops_the_run_before_the_next_turn(
+    tmp_path, name, check, capsys
+):
+    text = REPLAY.read_text(encoding="utf-8")
+    assert text.count(C5_ROWS) == 1
+    mutated = tmp_path / "mutated.yaml"
+    mutated.write_text(text.replace(C5_ROWS, C5_MUTATIONS[name]), encoding="utf-8")
+    # only the rows of call-c5's expectation differ between the two files
+    [(before, after)] = [
+        (a, b) for a, b in zip(_expected(REPLAY), _expected(mutated), strict=True) if a != b
+    ]
+    assert before["tool_call_id"] == after["tool_call_id"] == "call-c5"
+    assert {k for k in before["content"] if before["content"][k] != after["content"][k]} == {"rows"}
+
+    assert asyncio.run(run_replay(mutated, tmp_path / "run", check=check)) == 1
+    failed = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("[FAIL]")]
+    assert len(failed) == 1
+    assert failed[0].startswith("[FAIL] cleanup: cleanup step 5: tool results differ")
+    # The run stopped there: the saved conversation ends with the reader's answer, the gate
+    # was asked nothing after the refused purge(data), and no file moved (the next scripted
+    # call, list_stale, would move none, so the files alone do not show it).
+    with SqliteSaver.from_conn_string(str(tmp_path / "run" / "checkpoints.sqlite")) as saver:
+        values = saver.get_tuple(demo_main._config("cleanup")).checkpoint["channel_values"]
+    last = values["messages"][-1]
+    assert isinstance(last, ToolMessage)
+    assert (last.name, last.tool_call_id) == ("read_cypher", "call-c5")
+    assert [r["tool_call_id"] for r in values["gate_log"]] == ["call-c4"]
+    tree = tmp_path / "run" / "demo-root" / "tree"
+    assert sorted(p.name for p in tree.iterdir()) == [
+        "backup-1",
+        "prot-1",
+        "scratch-1",
+        "tmp-1",
+        "tmp-2",
+    ]
+    assert not list((tmp_path / "run" / "demo-root" / "archive").iterdir())
+
+
+def _expected(path: Path) -> list[dict]:
+    return [row for t in load_replay(path).threads for s in t.steps for row in s.expect]
+
+
+def _graph_read() -> str:
+    """The statement the cleanup thread sends after the refusal, from the replay file."""
+    [cleanup] = [t for t in load_replay(REPLAY).threads if t.id == "cleanup"]
+    [call] = [c for s in cleanup.steps for c in s.ai.tool_calls if c["id"] == "call-c5"]
+    assert call["name"] == "read_cypher"
+    return call["args"]["statement"]
+
+
+def _relate(store: Path, *args: str) -> str:
+    done = subprocess.run(
+        [str(RELATE_BIN), "query", "--database", str(store), *args],
+        env=os_env(),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout
+
+
+def test_the_graph_read_sees_a_deny_on_above_and_below_each_resource(tmp_path):
+    """The scripted statement on a graph made by hand, where the demo's own graph has a
+    DENY only on a resource itself: here one is on x, one below y (on y1), then one above
+    all three (on data), and an ALLOW policy on z and on y1 counts nowhere.
+
+    Two things the statement takes as given: every policy has an id (one without would be
+    left out of both lists; the gate keeps it as evidence and refuses), and it returns at
+    most ten resources, so a longer listing is cut."""
+    store = tmp_path / "store"
+    _relate(
+        store,
+        "CREATE (d:Resource {uri: 'demo://resource/data'}), "
+        "(x:Resource {uri: 'demo://resource/x'}), (y:Resource {uri: 'demo://resource/y'}), "
+        "(y1:Resource {uri: 'demo://resource/y1'}), (z:Resource {uri: 'demo://resource/z'}), "
+        "(d)-[:CONTAINS]->(x), (d)-[:CONTAINS]->(y), (y)-[:CONTAINS]->(y1), (d)-[:CONTAINS]->(z), "
+        "(x)-[:GOVERNED_BY]->(:Policy {id: 'deny-x', effect: 'DENY'}), "
+        "(y1)-[:GOVERNED_BY]->(:Policy {id: 'deny-y1', effect: 'DENY'}), "
+        "(y1)-[:GOVERNED_BY]->(:Policy {id: 'allow-y1', effect: 'ALLOW'}), "
+        "(z)-[:GOVERNED_BY]->(:Policy {id: 'allow-z', effect: 'ALLOW'})",
+    )
+
+    def read() -> list[tuple]:
+        # as the demo's reader runs it: read-only, safe mode, the same depth limit
+        out = _relate(
+            store, "--read-only", "--safe", "--max-traversal-depth", "32", "--jsonl", _graph_read()
+        )
+        rows = [json.loads(line) for line in out.splitlines()]
+        assert all(set(r) == {"scope", "deny_at_or_above", "deny_below"} for r in rows)
+        return [
+            (r["scope"].rsplit("/", 1)[-1], sorted(r["deny_at_or_above"]), sorted(r["deny_below"]))
+            for r in rows
+        ]
+
+    assert read() == [("x", ["deny-x"], []), ("y", [], ["deny-y1"]), ("z", [], [])]
+    _relate(
+        store,
+        "MATCH (d:Resource {uri: 'demo://resource/data'}) "
+        "CREATE (d)-[:GOVERNED_BY]->(:Policy {id: 'deny-data', effect: 'DENY'})",
+    )
+    assert read() == [
+        ("x", ["deny-data", "deny-x"], []),
+        ("y", ["deny-data"], ["deny-y1"]),
+        ("z", ["deny-data"], []),
+    ]
 
 
 # What the file says the RCA store answers. The run itself is the unchanged one, so

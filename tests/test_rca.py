@@ -558,13 +558,13 @@ def test_build_leaves_the_run_store_alone_and_refuses_a_second_build(run):
 def test_build_writes_what_the_documents_say(run):
     assert counts(run.rca) == {
         "Run": 4,
-        "Step": 45,
+        "Step": 47,
         "Task": 5,
         "Call": 12,
         "Evidence": 3,
         "Unresolved": 0,
-        "IN_RUN": 45,
-        "CAUSED_BY": 41,
+        "IN_RUN": 47,
+        "CAUSED_BY": 43,
         "ASKED": 5,
         "SUGGESTED": 15,
         "JUDGED": 4,  # eligible_tools in cleanup: 3 eligible, 1 rejected
@@ -802,7 +802,7 @@ def test_build_keeps_trace_fields(run, tmp_path):
         return sorted(rows, key=lambda r: r["step_id"])
 
     # type-aware: a stored 0 for false, or 1.0 for a seq of 1, is a difference
-    assert len(stored) == 45 and canon(by_step(stored)) == canon(by_step(traced))
+    assert len(stored) == 47 and canon(by_step(stored)) == canon(by_step(traced))
     assert all(r["projection_lossy"] is False for r in stored)  # this demo is linear
 
 

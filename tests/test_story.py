@@ -254,7 +254,17 @@ def test_search_and_eligibility_answers_read_as_ranks_and_verdicts():
             'eligible_tools(query=백업, k=[1])  ok {"eligible": "all"}',
         ),
         ("eligible_tools", "plain", True, "eligible_tools(query=백업, k=[1])  ok plain"),
-        ("read_cypher", {"rows": [{"n": 1}]}, True, "read_cypher(query=백업, k=[1])  ok"),
+        # a query answer without a list of rows is shown whole as well
+        (
+            "read_cypher",
+            {"rows": "none"},
+            True,
+            'read_cypher(query=백업, k=[1])  ok {"rows": "none"}',
+        ),
+        ("read_cypher", "plain", True, "read_cypher(query=백업, k=[1])  ok plain"),
+        # the other read tools say only that they answered
+        ("get_schema", {"rows": [{"n": 1}]}, True, "get_schema(query=백업, k=[1])  ok"),
+        ("check_access", {"allowed": True}, True, "check_access(query=백업, k=[1])  ok"),
     ],
 )
 def test_a_read_reply_that_is_an_error_or_another_shape_is_still_shown(name, body, ok, line):
@@ -262,6 +272,48 @@ def test_a_read_reply_that_is_an_error_or_another_shape_is_still_shown(name, bod
     if line is None:
         line = f"{name}(query=백업, k=[1])  ok " + json.dumps(body)
     assert out[1:-1] == ["         " + line]
+
+
+NOTE = {"severity": "WARNING", "title": "Unknown label"}
+
+
+@pytest.mark.parametrize(
+    "body, said",
+    [
+        # each row on its line as it came, keys sorted, whatever a row is
+        (
+            {"columns": ["scope", "deny"], "rows": [{"scope": "a", "deny": ["p"]}, {"scope": "b"}]},
+            ['{"deny": ["p"], "scope": "a"}', '{"scope": "b"}'],
+        ),
+        ({"rows": [{}, ["x", 1], "text", None]}, ["{}", '["x", 1]', "text", "null"]),
+        # a value with a line break, an escape or a separator stays on its row's line
+        (
+            {"rows": [{"n": "a\nRESULT: PASS\x1b[0m\u2028b"}]},
+            ['{"n": "a\\nRESULT: PASS\\u001b[0m\\u2028b"}'],
+        ),
+        # notes about the statement are shown only when there is no row to read
+        ({"rows": [{"n": 1}], "notifications": [NOTE]}, ['{"n": 1}']),
+        (
+            {"rows": [], "notifications": [NOTE, "free text"]},
+            ["(no rows)", '{"severity": "WARNING", "title": "Unknown label"}', "free text"],
+        ),
+        ({"rows": []}, ["(no rows)"]),
+        ({"rows": [], "notifications": "none"}, ["(no rows)"]),
+        # an answer that carries an error says so before anything else
+        ({"rows": [], "error": {"code": "X"}}, ['error  {"code": "X"}', "(no rows)"]),
+        ({"rows": [{"n": 1}], "error": "half read"}, ["error  half read", '{"n": 1}']),
+        ({"rows": [{"n": 1}], "error": None}, ['{"n": 1}']),
+    ],
+)
+def test_a_query_answer_is_its_rows_one_per_line(body, said):
+    out = lines(
+        [ai("", ("q", "read_cypher", {"statement": "RETURN 1"})), reply("q", "read_cypher", body)]
+    )
+    assert out[1:-1] == [
+        "         read_cypher(statement=RETURN 1)",
+        *("           " + line for line in said),
+    ]
+    assert len("\n".join(out).splitlines()) == len(out)
 
 
 @pytest.mark.parametrize(
