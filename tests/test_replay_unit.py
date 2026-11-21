@@ -572,19 +572,42 @@ def test_guarded_sets_the_error_channel_only_when_a_turn_fails():
 def test_expected_errors_follow_the_repo_replay():
     threads = {t.id: expected_errors(t) for t in load_replay(REPLAY).threads}
     assert threads == {
-        "multi-call": ["MULTI_CALL"],
-        "malformed": ["MULTI_CALL", "INVALID_CALL archive"],
-        "ko-search": ["TOOL_NOT_ELIGIBLE purge_backups", "DENY_DESCENDANT disk_usage"],
-        "cleanup": ["DENY_DESCENDANT purge"],
+        "multi-call": [{"error": "MULTI_CALL", "rows": ["call-m1", "call-m2"]}],
+        "malformed": [
+            {"error": "MULTI_CALL", "rows": ["call-x1", "call-x2"]},
+            {"error": "INVALID_CALL archive", "rows": ["call-x3"]},
+        ],
+        "ko-search": [
+            {"error": "TOOL_NOT_ELIGIBLE purge_backups", "rows": ["call-k2"]},
+            {"error": "DENY_DESCENDANT disk_usage", "rows": ["call-k5"]},
+        ],
+        "cleanup": [{"error": "DENY_DESCENDANT purge", "rows": ["call-c4"]}],
     }
 
 
-def test_error_history_sees_a_held_or_uncleared_error():
-    assert error_history([None, None, "A x", None, "B y", None]) == {
-        "set": ["A x", "B y"],
+def test_error_history_sees_a_held_uncleared_or_late_error():
+    a, b, c = ({"tool_call_id": i} for i in "abc")
+    on_time = [
+        (None, []),
+        (None, []),
+        ("A x", [a]),
+        (None, [a]),
+        ("B y", [a, b, c]),
+        (None, [a, b, c]),
+    ]
+    assert error_history(on_time) == {
+        "set": [{"error": "A x", "rows": ["a"]}, {"error": "B y", "rows": ["b", "c"]}],
         "held": 0,
         "last": None,
     }
+    # the same values one checkpoint late: set, held and last alone would not tell
+    late = [(None, []), (None, [a]), ("A x", [a]), (None, [a])]
+    assert error_history(late) == {"set": [{"error": "A x", "rows": []}], "held": 0, "last": None}
     # not cleared by the next turn: the second failure would read as the same one
-    assert error_history([None, "A x", "A x", "B y"]) == {"set": ["A x"], "held": 2, "last": "B y"}
+    kept = [(None, []), ("A x", [a]), ("A x", [a]), ("B y", [a, b])]
+    assert error_history(kept) == {
+        "set": [{"error": "A x", "rows": ["a"]}],
+        "held": 2,
+        "last": "B y",
+    }
     assert error_history([]) == {"set": [], "held": 0, "last": None}

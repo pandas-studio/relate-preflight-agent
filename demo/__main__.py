@@ -144,11 +144,14 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool) -> int:
                 )
                 config = {"configurable": {"thread_id": thread.id}}
                 history = [
-                    t.checkpoint["channel_values"].get("error")
+                    (
+                        t.checkpoint["channel_values"].get("error"),
+                        t.checkpoint["channel_values"].get("gate_log", []),
+                    )
                     for t in reversed(list(saver.list(config)))
                 ]
                 report.expect(
-                    f"{thread.id}: error channel set once per failed turn, cleared after",
+                    f"{thread.id}: error channel set by each failed turn, cleared after",
                     error_history(history),
                     {"set": expected_errors(thread), "held": 0, "last": None},
                 )

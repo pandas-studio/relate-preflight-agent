@@ -7,27 +7,36 @@ there. ``QUERIES`` then answer, in one statement each, which calls the gate refu
 blocked them, which request each policy refusal served, and how often each policy refused.
 
 What a step did is read from the checkpoints, never guessed: tracegraph's step ids are the
-checkpoint ids, a thread must be one chain of checkpoints, and each checkpoint's messages and
-gate log must extend its parent's (``attribute``). Every reference the load would make is
-checked first, and anything that matches nothing stops the build: a tool, a causal edge's
-endpoint, a refusal's evidence (``link_evidence``). Evidence is linked by match, not by
-parsing: a ``DENY_*`` ``{at, policy}`` only when that resource is ``GOVERNED_BY`` that DENY
-policy, a ``TOOL_NOT_ELIGIBLE`` path only when it equals a path toolgraph 0.4.1 would render
-from this store (``deny_paths``). Measured in spikes/results/rca.txt (probe_rca.py).
+checkpoint ids, a thread must be one chain of checkpoints, each checkpoint's messages and
+gate log must extend its parent's, and its tool results and gate-log rows must answer the
+calls of the turn before it one to one (``attribute``). Every reference the load would make
+is checked against the clone it is written to, and anything that matches nothing stops the
+build: a tool, a causal edge's endpoint, a refusal's evidence (``link_evidence``). Evidence
+is linked by match, not by parsing: a ``DENY_*`` ``{at, policy}`` only when that resource is
+``GOVERNED_BY`` that DENY policy, a ``TOOL_NOT_ELIGIBLE`` path only when it equals a path
+toolgraph 0.4.1 would render from this store (``deny_paths``). Measured in
+spikes/results/rca.txt (probe_rca.py).
 
-The run's store and ``demo/store.rl`` are never written; the clone is made after the run's
-servers and checkpointer have closed.
+The run's store and ``demo/store.rl`` are never written, and the checkpoints are read from a
+private copy (``snapshot``); the clone is made after the run's servers and checkpointer have
+closed.
 """
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import json
+import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import warnings
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,6 +44,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, messages_to_dict
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from demo.agent import READ_TOOLS
 from demo.replay import canon
 from preflight.paths import RELATE_BIN, os_env
 
@@ -82,9 +92,23 @@ class Added:
 # --- reading the run ---
 
 
+def snapshot(db: Path, dest: Path) -> None:
+    """Copy a checkpoint database to ``dest`` as of one moment, opening it read-only.
+
+    The readers below then work on the copy: LangGraph's saver opens a database
+    read-write and sets it up (WAL mode, its tables) before it lists anything.
+    """
+    try:
+        source = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+        with closing(source), closing(sqlite3.connect(dest)) as copy:
+            source.backup(copy)
+    except sqlite3.Error as exc:
+        raise RcaError(f"the checkpoints could not be read: {exc}") from exc
+
+
 def threads(db: Path) -> list[str]:
     """The thread ids in a checkpoint database, sorted (read-only)."""
-    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+    with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
         return [r[0] for r in conn.execute("SELECT DISTINCT thread_id FROM checkpoints ORDER BY 1")]
 
 
@@ -108,16 +132,36 @@ def ingest(db: Path, thread: str, dest: Path) -> dict:
     return json.loads(dest.read_text(encoding="utf-8"))["trace"]
 
 
+def answered(turn: Any) -> tuple[list, bool]:
+    """The ids of the calls a turn wants answered, and whether the gate answers them.
+
+    This is the agent's routing rule (``demo.agent.route``): one parsed call to a read tool
+    goes to the tool node, which writes no gate-log row; every other turn with calls goes to
+    the guarded node, which writes one row per call.
+    """
+    if not isinstance(turn, AIMessage):
+        return [], False
+    calls = [(c.get("id"), c.get("name"), False) for c in turn.tool_calls]
+    calls += [(c.get("id"), c.get("name"), True) for c in turn.invalid_tool_calls]
+    read = len(calls) == 1 and not calls[0][2] and calls[0][1] in READ_TOOLS
+    return [c[0] for c in calls], bool(calls) and not read
+
+
 def attribute(hist: list) -> dict[str, Added]:
     """Per checkpoint id, what it added to the checkpoint its ``parent_config`` names.
 
-    The thread must be one chain (each parent is the checkpoint listed before it), each
+    The thread must be one chain (each parent is the checkpoint listed before it), and each
     checkpoint's messages (whole, not only their ids) and gate log must start with its
-    parent's, compared type-aware (``demo.replay.canon``: 0, false and 1.0 differ), and every
-    gate-log row must be written by exactly one checkpoint.
+    parent's, compared type-aware (``demo.replay.canon``: 0, false and 1.0 differ). Every
+    message it adds must carry an id no other step added. The tool results it adds must
+    answer, one each, the calls of the turn that ends its parent's messages, and the
+    gate-log rows it adds must be one per call when the gate answered that turn and none
+    otherwise: a call left unanswered by the next step, a call without its row, a row
+    without its call, and a row or a result on another step all stop here.
     """
     added: dict[str, Added] = {}
     writer: dict[str, str] = {}
+    message_ids: set[str] = set()
     before: dict = {}
     for i, t in enumerate(hist):
         cid = t.config["configurable"]["checkpoint_id"]
@@ -131,11 +175,25 @@ def attribute(hist: list) -> dict[str, Added]:
         same_messages = canon(messages_to_dict(m[: len(pm)])) == canon(messages_to_dict(pm))
         if not same_messages or canon(g[: len(pg)]) != canon(pg):
             raise RcaError(f"checkpoint {cid} does not extend its parent")
-        for row in g[len(pg) :]:
+        new_messages, new_rows = m[len(pm) :], g[len(pg) :]
+        for message in new_messages:
+            if not isinstance(message.id, str) or not message.id or message.id in message_ids:
+                raise RcaError(f"checkpoint {cid} adds a message with no id of its own")
+            message_ids.add(message.id)
+        replies = [x.tool_call_id for x in new_messages if isinstance(x, ToolMessage)]
+        rows = [row["tool_call_id"] for row in new_rows]
+        calls, gated = answered(pm[-1] if pm else None)
+        due = calls if gated else []
+        if Counter(replies) != Counter(calls) or Counter(rows) != Counter(due):
+            raise RcaError(
+                f"checkpoint {cid}: its tool results and gate-log rows do not answer "
+                "the calls of the turn before it one to one"
+            )
+        for row in new_rows:
             if row["tool_call_id"] in writer:
                 raise RcaError(f"gate-log row {row['tool_call_id']} written twice")
             writer[row["tool_call_id"]] = cid
-        added[cid] = Added(messages=m[len(pm) :], gate_log=g[len(pg) :])
+        added[cid] = Added(messages=new_messages, gate_log=new_rows)
         before = {"messages": m, "gate_log": g}
     return added
 
@@ -194,9 +252,18 @@ def shown_unchanged(value: Any) -> bool:
     return _SIMPLE_URI.fullmatch(value) is not None
 
 
+def shown(value: Any) -> str:
+    """``value`` for an error message, only when toolgraph would display it as it is.
+
+    toolgraph strips what a resource URI can carry besides the resource's name (userinfo,
+    a query, a fragment); a message from here must not print what toolgraph withholds.
+    """
+    return repr(value) if shown_unchanged(value) else "<not shown>"
+
+
 @dataclass
 class PolicyGraph:
-    """What the load links to, read once from the run's store."""
+    """What the load links to, read once from the store the load writes to."""
 
     tools: set[str]
     governed: set[tuple[str, str]]  # (resource uri, DENY policy id)
@@ -223,9 +290,13 @@ def deny_paths(store: Path) -> dict[tuple[str, str], list[tuple[str | None, str]
         "RETURN t.key AS key, t.name AS tool, null AS mode, null AS at, p.id AS policy",
     )
     for r in [*via_resource, *on_tool]:
-        for value in (r["at"], r["policy"]) if r["at"] is not None else (r["policy"],):
-            if not shown_unchanged(value):
-                raise RcaError(f"{value!r} would be displayed differently by toolgraph")
+        for what in ("at", "policy") if r["at"] is not None else ("policy",):
+            if not shown_unchanged(r[what]):
+                name = "resource" if what == "at" else "policy"
+                raise RcaError(
+                    f"a {name} on a DENY path of tool {r['key']!r} would be displayed "
+                    "differently by toolgraph"
+                )
         if r["at"] is None:
             path = f"({r['tool']}) -GOVERNED_BY-> ({r['policy']}:DENY)"
         else:
@@ -260,7 +331,10 @@ def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]
         for e in evidence:
             pair = (e.get("at"), e.get("policy"))
             if pair not in graph.governed:
-                raise RcaError(f"{row['tool_call_id']}: {pair} is not a GOVERNED_BY DENY edge")
+                raise RcaError(
+                    f"{row['tool_call_id']}: ({shown(pair[0])}, {shown(pair[1])}) is not a "
+                    "GOVERNED_BY DENY edge"
+                )
             pairs.append(pair)
     elif code == "TOOL_NOT_ELIGIBLE":
         pairs = []
@@ -268,11 +342,11 @@ def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]
             matched = graph.paths.get((row["tool"], e.get("path")))
             if not matched:
                 raise RcaError(
-                    f"{row['tool_call_id']}: path {e.get('path')!r} is not a DENY path of "
+                    f"{row['tool_call_id']}: its evidence path is not a DENY path of "
                     f"{row['tool']!r} in the store"
                 )
             if len(matched) > 1:
-                raise RcaError(f"{row['tool_call_id']}: path {e.get('path')!r} names several pairs")
+                raise RcaError(f"{row['tool_call_id']}: its evidence path names several pairs")
             pairs.append(matched[0])
     else:
         if evidence:
@@ -474,61 +548,128 @@ def counts(store: Path) -> dict[str, int]:
     return out
 
 
-def build(workdir: Path) -> Path:
-    """Write ``<workdir>/rca`` from the run in ``workdir``; on any failure leave none.
+def rename_noreplace(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst`` in one step that fails if anything is at ``dst``.
 
-    Every thread's document is built and checked before anything is written, and after
-    the load every label and relationship type this module writes is counted against them.
-
-    A build first claims ``rca`` by creating it, which fails if anything is there, so two
-    builds of one run cannot both proceed. It works in a temporary directory of its own
-    inside ``workdir`` and moves the finished store onto its own empty claim. On failure it
-    removes the temporary directory and its claim, and the claim only while still empty:
-    nothing this build did not create is ever removed.
+    ``os.rename`` is not that: POSIX lets it replace an empty directory. Linux has
+    ``renameat2(RENAME_NOREPLACE)`` and macOS ``renamex_np(RENAME_EXCL)``; Python's ``os``
+    offers neither. Where the operation is missing (another platform, an older C library,
+    a filesystem without it) this raises and renames nothing; it never falls back to a
+    rename that could replace.
     """
+    libc = ctypes.CDLL(None, use_errno=True)
+    a, b = os.fsencode(src), os.fsencode(dst)
+    if b"\0" in a or b"\0" in b:  # C would stop reading the path there
+        raise ValueError("embedded null byte")
+    try:
+        if sys.platform == "darwin":
+            call = libc.renamex_np
+            call.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            failed = call(a, b, 0x4)  # RENAME_EXCL
+        elif sys.platform.startswith("linux"):
+            call = libc.renameat2
+            call.argtypes = [
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_uint,
+            ]
+            failed = call(-100, a, -100, b, 0x1)  # AT_FDCWD twice, RENAME_NOREPLACE
+        else:
+            raise OSError(errno.ENOSYS, "no rename that refuses to replace", str(dst))
+    except AttributeError as exc:
+        raise OSError(errno.ENOSYS, "no rename that refuses to replace", str(dst)) from exc
+    if failed:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(dst))
+
+
+def discard(tmp: Path) -> str | None:
+    """Remove a build's own temporary directory; what to report if that fails."""
+    try:
+        shutil.rmtree(tmp)
+    except OSError as exc:
+        return f"{tmp} was left behind and could not be removed: {exc}"
+    return None
+
+
+def build(workdir: Path) -> Path:
+    """Write ``<workdir>/rca`` from the run in ``workdir``; a build that fails before it
+    publishes leaves none.
+
+    ``workdir`` is resolved once, so a symbolic link to it that changes later changes
+    nothing. Nothing is made or removed before it is seen to hold a run and no ``rca``.
+    The build then works in a directory ``tempfile.mkdtemp`` makes for it inside
+    ``workdir``, so it is this build's alone, and removes that directory and nothing else.
+    The run's store is cloned there first and everything after reads that clone: every
+    thread's document is built and checked against it before anything is written to it,
+    and after the load every label and relationship type this module writes is counted
+    against the documents. The checkpoints are copied there too and read from the copy,
+    so the run's database file is not changed.
+
+    ``rca`` appears only as the finished store, when the clone, every load and the count
+    have succeeded and their processes have exited, in one rename that replaces nothing
+    (``rename_noreplace``). That rename is the commit: before it this call has made no
+    ``rca``, after it the store stays whatever happens next, and a caller must never
+    remove ``rca`` because a build failed or was interrupted.
+
+    Limits. A build killed outright leaves its ``.rca-<random>`` directory, with data
+    derived from the checkpoints, behind; it blocks no later build and nothing here ever
+    removes it, since a later build cannot know whose it is. A run owns its work
+    directory, so two builds of one run are not kept apart: both may do the work, and at
+    most one publishes; the other fails at the rename and leaves the first one's store.
+    """
+    workdir = workdir.resolve()
     db, store, rca = workdir / "checkpoints.sqlite", workdir / "store", workdir / "rca"
+    if not (workdir.is_dir() and db.is_file() and store.is_dir()):
+        raise RcaError(f"{workdir} is not a run's work directory (checkpoints.sqlite, store)")
+    if rca.is_symlink() or rca.exists():
+        raise RcaError(f"{rca} exists; an RCA store is built once per run")
     try:
-        rca.mkdir()
-    except FileExistsError as exc:
-        raise RcaError(f"{rca} exists; an RCA store is built once per run") from exc
+        tmp = Path(tempfile.mkdtemp(dir=workdir, prefix=".rca-"))
+    except OSError as exc:
+        raise RcaError(f"no temporary directory in {workdir}: {exc.strerror}") from exc
     try:
-        graph = policy_graph(store)
-        docs = []
-        with tempfile.TemporaryDirectory(dir=workdir, prefix=".rca-") as tmp_name:
-            tmp = Path(tmp_name)
-            for thread in threads(db):
-                trace = ingest(db, thread, tmp / f"trace-{len(docs)}.json")
-                docs.append(document(thread, trace, attribute(history(db, thread)), graph))
-            staging = tmp / "store"
-            clone = subprocess.run(
-                [str(RELATE_BIN), "clone", str(store), str(staging)],
-                capture_output=True,
-                text=True,
-                env=os_env(),
-                check=False,
-            )
-            if clone.returncode != 0:
-                raise RcaError(f"relate clone: {clone.stderr.strip()[:500]}")
-            if any(counts(staging).values()):
-                raise RcaError("the run's store already holds RCA nodes")
-            for i, doc in enumerate(docs):
-                path = tmp / f"load-{i}.json"
-                path.write_text(json.dumps(doc), encoding="utf-8")
-                _write(staging, LOAD, doc=path)
-            written, expected = counts(staging), expected_counts(docs)
-            if written != expected:
-                raise RcaError(f"wrote {written}, expected {expected}")
-            # onto this build's own empty claim (POSIX rename replaces an empty directory)
-            try:
-                staging.rename(rca)
-            except OSError as exc:
-                raise RcaError(f"{rca} could not be written: {exc}") from exc
-    except BaseException:
+        staging = tmp / "store"
+        clone = subprocess.run(
+            [str(RELATE_BIN), "clone", str(store), str(staging)],
+            capture_output=True,
+            text=True,
+            env=os_env(),
+            check=False,
+        )
+        if clone.returncode != 0:
+            raise RcaError(f"relate clone: {clone.stderr.strip()[:500]}")
+        if any(counts(staging).values()):
+            raise RcaError("the run's store already holds RCA nodes")
+        graph = policy_graph(staging)
+        checkpoints = tmp / "checkpoints.sqlite"
+        snapshot(db, checkpoints)
+        docs: list[dict] = []
+        for thread in threads(checkpoints):
+            trace = ingest(checkpoints, thread, tmp / f"trace-{len(docs)}.json")
+            history_ = history(checkpoints, thread)
+            docs.append(document(thread, trace, attribute(history_), graph))
+        for i, doc in enumerate(docs):
+            path = tmp / f"load-{i}.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            _write(staging, LOAD, doc=path)
+        written, expected = counts(staging), expected_counts(docs)
+        if written != expected:
+            raise RcaError(f"wrote {written}, expected {expected}")
         try:
-            rca.rmdir()  # only an empty directory: this build's claim, never a store
-        except OSError:
-            pass
+            rename_noreplace(staging, rca)
+        except FileExistsError as exc:
+            raise RcaError(f"{rca} exists; an RCA store is built once per run") from exc
+        except OSError as exc:
+            raise RcaError(f"{rca} could not be written: {exc.strerror}") from exc
+    except BaseException as exc:
+        if left := discard(tmp):
+            exc.add_note(left)
         raise
+    if left := discard(tmp):
+        warnings.warn(left, RuntimeWarning, stacklevel=2)
     return rca
 
 
@@ -582,7 +723,8 @@ def main(argv: list[str] | None = None) -> int:
         rca = build(Path(args[0]))
         results = run_queries(rca)
     except RcaError as exc:
-        print(f"rca: {exc}", file=sys.stderr)
+        for line in (str(exc), *getattr(exc, "__notes__", ())):
+            print(f"rca: {line}", file=sys.stderr)
         return 1
     print(f"rca store: {rca}")
     for name, rows in results.items():

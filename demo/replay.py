@@ -370,8 +370,9 @@ def expected_gate_log(thread: Thread) -> list[dict]:
     return rows
 
 
-def expected_errors(thread: Thread) -> list[str]:
-    """The ``error`` values the script implies, one per guarded turn that did not succeed.
+def expected_errors(thread: Thread) -> list[dict]:
+    """The ``error`` values the script implies, one per guarded turn that did not succeed,
+    each with the ids of the gate-log rows that turn writes (``rows``).
 
     A multi-call turn is ``MULTI_CALL``; a single guarded call is ``<code> <name>`` unless
     its body's code is ``ALLOW``. Read tools never reach the guarded node and set nothing.
@@ -381,7 +382,7 @@ def expected_errors(thread: Thread) -> list[str]:
     for step in thread.steps:
         calls = [*step.ai.tool_calls, *step.ai.invalid_tool_calls]
         if len(calls) > 1:
-            errors.append("MULTI_CALL")
+            errors.append({"error": "MULTI_CALL", "rows": [c["id"] for c in calls]})
             continue
         if not calls:
             continue
@@ -390,21 +391,30 @@ def expected_errors(thread: Thread) -> list[str]:
             continue
         code = contents[call["id"]]["code"]
         if code != "ALLOW":
-            errors.append(f"{code} {call['name']}")
+            errors.append({"error": f"{code} {call['name']}", "rows": [call["id"]]})
     return errors
 
 
-def error_history(values: list[Any]) -> dict:
-    """The ``error`` channel over a thread's checkpoints, oldest first.
+def error_history(checkpoints: list[tuple[Any, list[dict]]]) -> dict:
+    """The ``error`` channel over a thread's checkpoints, oldest first, each given as its
+    ``(error, gate_log)``.
 
-    ``set`` lists the values where the channel becomes truthy (what a trace reader
-    records as a failure), ``held`` counts checkpoints where it stays truthy from the one
-    before (each failure should last exactly one checkpoint), and ``last`` is the final
-    value (cleared, so a later turn starts clean).
+    ``set`` lists the values where the channel becomes truthy (what a trace reader records
+    as a failure), each with the ids of the gate-log rows that same checkpoint added: a
+    failure belongs to the guarded turn that wrote the rows, so a value that shows up one
+    checkpoint late carries none. ``held`` counts checkpoints where the channel stays
+    truthy from the one before (each failure should last exactly one checkpoint), and
+    ``last`` is the final value (cleared, so a later turn starts clean).
     """
+    values = [error for error, _ in checkpoints]
     truthy = [bool(v) for v in values]
+    logs = [[], *(log for _, log in checkpoints)]
     return {
-        "set": [v for i, v in enumerate(values) if v and not (i and truthy[i - 1])],
+        "set": [
+            {"error": v, "rows": [r["tool_call_id"] for r in logs[i + 1][len(logs[i]) :]]}
+            for i, v in enumerate(values)
+            if v and not (i and truthy[i - 1])
+        ],
         "held": sum(1 for i in range(1, len(values)) if truthy[i] and truthy[i - 1]),
         "last": values[-1] if values else None,
     }

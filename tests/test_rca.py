@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from demo.replay import canon
 from preflight.rca import (
     LOAD,
     Added,
@@ -20,11 +30,15 @@ from preflight.rca import (
     build,
     call_names,
     counts,
+    deny_paths,
     document,
     expected_counts,
+    ingest,
     link_evidence,
+    rename_noreplace,
     run_queries,
     shown_unchanged,
+    threads,
 )
 
 REPLAY = Path(__file__).resolve().parent.parent / "demo" / "replays" / "cleanup.yaml"
@@ -61,6 +75,20 @@ def row(cid, code="ALLOW", tool="fixture::archive", evidence=()):
 H = HumanMessage("t", id="h")
 A = AIMessage("", id="a", tool_calls=[{"id": "c1", "name": "archive", "args": {}}])
 T = ToolMessage("{}", tool_call_id="c1", id="r", name="archive")
+A2 = AIMessage("", id="a2", tool_calls=[{"id": "c1", "name": "archive", "args": {}}])
+T2 = ToolMessage("{}", tool_call_id="c1", id="r2", name="archive")
+MULTI = AIMessage(
+    "",
+    id="m",
+    tool_calls=[
+        {"id": "m1", "name": "archive", "args": {}},
+        {"id": "m2", "name": "read_cypher", "args": {}},
+    ],
+)
+M1 = ToolMessage("{}", tool_call_id="m1", id="rm1", name="archive")
+M2 = ToolMessage("{}", tool_call_id="m2", id="rm2", name="read_cypher")
+READ = AIMessage("", id="s", tool_calls=[{"id": "s1", "name": "search_tools", "args": {}}])
+READ_T = ToolMessage('{"results": []}', tool_call_id="s1", id="rs", name="search_tools")
 
 
 # --- attribution ---
@@ -76,6 +104,16 @@ def test_attribute_reads_what_each_checkpoint_added_to_its_parent():
     added = attribute(hist)
     assert [m.id for m in added["3"].messages] == ["a"]
     assert added["4"].gate_log == [row("c1")] and added["3"].gate_log == []
+    # a read tool's result carries no row; a turn of two calls carries one row per call
+    rows = [row("m1", "MULTI_CALL", None), row("m2", "MULTI_CALL", None)]
+    hist = [
+        cp("1", None, [H, READ]),
+        cp("2", "1", [H, READ, READ_T]),
+        cp("3", "2", [H, READ, READ_T, MULTI]),
+        cp("4", "3", [H, READ, READ_T, MULTI, M1, M2], rows),
+    ]
+    added = attribute(hist)
+    assert added["2"].gate_log == [] and added["4"].gate_log == rows
 
 
 @pytest.mark.parametrize(
@@ -169,8 +207,9 @@ def test_attribute_reads_what_each_checkpoint_added_to_its_parent():
         ),  # 1 -> 1.0
         (  # a gate-log row whose argument changes type in place
             [
-                cp("1", None, [], [{**row("c1"), "args": {"n": 1}}]),
-                cp("2", "1", [], [{**row("c1"), "args": {"n": True}}]),
+                cp("1", None, [H, A]),
+                cp("2", "1", [H, A, T], [{**row("c1"), "args": {"n": 1}}]),
+                cp("3", "2", [H, A, T], [{**row("c1"), "args": {"n": True}}]),
             ],
             "does not extend",
         ),
@@ -187,13 +226,59 @@ def test_attribute_reads_what_each_checkpoint_added_to_its_parent():
         ),
         (
             [
-                cp("1", None, [T]),
-                cp("2", "1", [ToolMessage('{"x": 1}', tool_call_id="c1", id="r", name="archive")]),
+                cp("1", None, [H, A]),
+                cp("2", "1", [H, A, T], [row("c1")]),
+                cp(
+                    "3",
+                    "2",
+                    [H, A, ToolMessage('{"x": 1}', tool_call_id="c1", id="r", name="archive")],
+                    [row("c1")],
+                ),
             ],
             "does not extend",
         ),
-        ([cp("1", None, [], [row("c1")]), cp("2", "1", [], [row("c2")])], "does not extend"),
-        ([cp("1", None, [], [row("c1")]), cp("2", "1", [], [row("c1"), row("c1")])], "twice"),
+        (
+            [
+                cp("1", None, [H, A]),
+                cp("2", "1", [H, A, T], [row("c1")]),
+                cp("3", "2", [H, A, T], [row("c2")]),
+            ],
+            "does not extend",
+        ),
+        (  # a later turn reuses a call id, so its row would be the second under that id
+            [
+                cp("1", None, [H, A]),
+                cp("2", "1", [H, A, T], [row("c1")]),
+                cp("3", "2", [H, A, T, A2], [row("c1")]),
+                cp("4", "3", [H, A, T, A2, T2], [row("c1"), row("c1")]),
+            ],
+            "twice",
+        ),
+        # a guarded call answered with no gate-log row
+        ([cp("1", None, [H, A]), cp("2", "1", [H, A, T])], "one to one"),
+        # a turn of two calls, both answered, one row missing
+        (
+            [
+                cp("1", None, [H, MULTI]),
+                cp("2", "1", [H, MULTI, M1, M2], [row("m1", "MULTI_CALL")]),
+            ],
+            "one to one",
+        ),
+        # a row for a call that has no result on this step
+        (
+            [cp("1", None, [H, A]), cp("2", "1", [H, A, T], [row("c1"), row("c9")])],
+            "one to one",
+        ),
+        # a guarded call the next step leaves unanswered: no result and no row
+        ([cp("1", None, [H, A]), cp("2", "1", [H, A, AIMessage("", id="a3")])], "one to one"),
+        # a row on a step that answers nothing, and a row for a read tool's call
+        ([cp("1", None, [H, A]), cp("2", "1", [H, A], [row("c1")])], "one to one"),
+        ([cp("1", None, [H, READ]), cp("2", "1", [H, READ, READ_T], [row("s1")])], "one to one"),
+        # a result on a step whose parent does not end with the turn it answers
+        ([cp("1", None, [H]), cp("2", "1", [H, T], [row("c1")])], "one to one"),
+        # a message id used by two steps, and a message without one
+        ([cp("1", None, [H]), cp("2", "1", [H, HumanMessage("t", id="h")])], "no id of its own"),
+        ([cp("1", None, [HumanMessage("t")])], "no id of its own"),
     ],
 )
 def test_attribute_refuses_what_it_cannot_attribute(hist, message):
@@ -289,6 +374,39 @@ def test_shown_unchanged_accepts_only_values_toolgraph_displays_as_they_are():
         assert not shown_unchanged(bad), bad
 
 
+def test_an_error_never_prints_a_value_toolgraph_would_not_display(monkeypatch):
+    import preflight.rca as rca_module
+
+    secret = "demo://user:synthetic-marker@host/a"
+    found = {"key": "fixture::purge", "tool": "purge", "mode": "WRITES", "policy": "p-deny"}
+    monkeypatch.setattr(
+        rca_module, "_query", lambda store, statement, **p: [{**found, "at": secret}]
+    )
+    with pytest.raises(RcaError, match="a resource on a DENY path of tool 'fixture::purge'") as e:
+        deny_paths(Path("unused"))
+    assert "synthetic-marker" not in str(e.value)
+    bad = row("c", "DENY_DESCENDANT", "fixture::purge", [{"at": secret, "policy": "p-deny"}])
+    with pytest.raises(RcaError, match=r"c: \(<not shown>, 'p-deny'\) is not") as e:
+        link_evidence(bad, GRAPH)
+    assert "synthetic-marker" not in str(e.value)
+    path = f"(purge) -WRITES-> ({secret}) -GOVERNED_BY-> (p-deny:DENY)"
+    bad = row("c", "TOOL_NOT_ELIGIBLE", "fixture::purge", [{"path": path}])
+    with pytest.raises(RcaError, match="c: its evidence path is not a DENY path") as e:
+        link_evidence(bad, GRAPH)
+    assert "synthetic-marker" not in str(e.value)
+
+
+def test_threads_reads_a_database_whose_path_has_uri_characters(tmp_path):
+    for name in ("run#1", "run?1", "run%201"):
+        db = tmp_path / name / "checkpoints.sqlite"
+        db.parent.mkdir()
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE checkpoints (thread_id TEXT)")
+            conn.executemany("INSERT INTO checkpoints VALUES (?)", [("b",), ("a",), ("a",)])
+        conn.close()
+        assert threads(db) == ["a", "b"], name
+
+
 # --- the document ---
 
 
@@ -307,6 +425,11 @@ def test_document_checks_every_reference():
     added = {"1": Added([H]), "2": Added([A]), "3": Added([T], [row("c1")])}
     doc = document("t", trace("1", "2", "3", edges=[("2", "1"), ("3", "2")]), added, GRAPH)
     assert [c["name"] for c in doc["calls"]] == ["archive"]
+    lossy = trace("1", "2", "3")
+    lossy["steps"][1]["projection_lossy"] = True
+    lossy["steps"][2]["projection_lossy"] = False
+    kept = document("t", lossy, added, GRAPH)["steps"]
+    assert [s["projection_lossy"] for s in kept] == [None, True, False]
     assert expected_counts([doc])["Call"] == 1 and expected_counts([doc])["CAUSED_BY"] == 2
     search = ToolMessage(
         '{"results": [{"key": "fixture::nowhere", "score": 1}]}',
@@ -496,12 +619,9 @@ def test_queries_answer_why(run):
 
 @pytest.mark.relate
 def test_build_refuses_a_load_that_loses_rows_and_leaves_no_store(run, tmp_path, monkeypatch):
-    import shutil
-
     import preflight.rca as rca_module
 
-    copy = tmp_path / "run"
-    shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
+    copy = copy_of(run, tmp_path)
     # a load whose suggestions match nothing: every row is dropped, none is an error
     monkeypatch.setattr(
         rca_module,
@@ -516,20 +636,33 @@ def test_build_refuses_a_load_that_loses_rows_and_leaves_no_store(run, tmp_path,
 
 
 @pytest.mark.relate
-def test_build_keeps_trace_fields(run):
+def test_build_keeps_trace_fields(run, tmp_path):
     rows = _query(run.rca, "MATCH (r:Run) RETURN r.thread_id AS t, r.trace_id AS id ORDER BY t")
     assert rows == [{"t": t, "id": t} for t in ("cleanup", "ko-search", "malformed", "multi-call")]
-    lossy = _query(run.rca, "MATCH (s:Step) RETURN count(s.projection_lossy) AS n")
-    assert lossy == [{"n": 45}]  # set on every step (false in this linear demo)
+    fields = ("step_id", "seq", "name", "status", "error_msg", "projection_lossy")
+    db = run.workdir / "checkpoints.sqlite"
+    traced = []
+    for i, thread in enumerate(threads(db)):
+        steps = ingest(db, thread, tmp_path / f"{i}.json")["steps"]
+        traced += [{"thread": thread} | {k: s.get(k) for k in fields} for s in steps]
+    stored = _query(
+        run.rca,
+        "MATCH (s:Step)-[:IN_RUN]->(r:Run) RETURN r.thread_id AS thread, "
+        + ", ".join(f"s.{k} AS {k}" for k in fields),
+    )
+
+    def by_step(rows):
+        return sorted(rows, key=lambda r: r["step_id"])
+
+    # type-aware: a stored 0 for false, or 1.0 for a seq of 1, is a difference
+    assert len(stored) == 45 and canon(by_step(stored)) == canon(by_step(traced))
+    assert all(r["projection_lossy"] is False for r in stored)  # this demo is linear
 
 
 @pytest.mark.relate
 def test_several_evidence_pairs_stay_pairs_and_count_one_refusal(tmp_path):
     """One call blocked under one policy at two resources, plus another pair: the graph keeps
     each (resource, policy) pair, and the per-policy query counts the call once."""
-    import json
-    import subprocess
-
     from demo.snapshot import SNAPSHOT
     from preflight.paths import RELATE_BIN, os_env
     from preflight.rca import QUERIES, counts
@@ -562,7 +695,15 @@ def test_several_evidence_pairs_stay_pairs_and_count_one_refusal(tmp_path):
                 "status": "error",
                 "error_msg": "DENY_ANCESTOR purge",
                 "projection_lossy": False,
-            }
+            },
+            {
+                "step_id": "s2",
+                "seq": 1,
+                "name": "agent",
+                "status": "ok",
+                "error_msg": None,
+                "projection_lossy": True,
+            },
         ],
         "edges": [],
         "tasks": [],
@@ -584,6 +725,10 @@ def test_several_evidence_pairs_stay_pairs_and_count_one_refusal(tmp_path):
     path.write_text(json.dumps(doc), encoding="utf-8")
     _write(store, LOAD, doc=path)
     assert counts(store)["Evidence"] == 3 and counts(store)["UNDER"] == 3
+    lossy = _query(
+        store, "MATCH (s:Step) RETURN s.step_id AS id, s.projection_lossy AS lossy ORDER BY id"
+    )
+    assert canon(lossy) == canon([{"id": "s1", "lossy": False}, {"id": "s2", "lossy": True}])
     linked = _query(
         store,
         "MATCH (:Call)-[:BLOCKED_BY]->(x:Evidence)-[:UNDER]->(p:Policy), "
@@ -597,8 +742,6 @@ def test_several_evidence_pairs_stay_pairs_and_count_one_refusal(tmp_path):
 
 
 def _write_plain(store, statement):
-    import subprocess
-
     from preflight.paths import RELATE_BIN, os_env
 
     subprocess.run(
@@ -609,15 +752,17 @@ def _write_plain(store, statement):
     )
 
 
-@pytest.mark.relate
-def test_a_clone_that_fails_after_creating_its_directory_leaves_none(run, tmp_path, monkeypatch):
-    import shutil
-    import subprocess
-
-    import preflight.rca as rca_module
-
+def copy_of(run, tmp_path) -> Path:
     copy = tmp_path / "run"
     shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
+    return copy
+
+
+@pytest.mark.relate
+def test_a_clone_that_fails_after_creating_its_directory_leaves_none(run, tmp_path, monkeypatch):
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
     (copy / ".rca-not-ours").mkdir()  # a directory this build did not make
     (copy / ".rca-not-ours" / "sentinel").write_text("keep")
     real = subprocess.run
@@ -637,45 +782,348 @@ def test_a_clone_that_fails_after_creating_its_directory_leaves_none(run, tmp_pa
     assert (copy / ".rca-not-ours" / "sentinel").read_text() == "keep"
 
 
-@pytest.mark.relate
-def test_an_existing_rca_even_empty_is_refused_and_left_alone(run, tmp_path):
-    import shutil
+def no_temporary_directory(monkeypatch):
+    """Fail the test if the build gets as far as making its directory."""
+    import preflight.rca as rca_module
 
-    copy = tmp_path / "run"
-    shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
-    (copy / "rca").mkdir()
+    def made(*args, **kwargs):
+        raise AssertionError("the build made a temporary directory")
+
+    monkeypatch.setattr(rca_module.tempfile, "mkdtemp", made)
+
+
+@pytest.mark.parametrize("occupant", ["empty directory", "dangling link", "file"])
+def test_an_existing_rca_is_refused_before_anything_is_made(tmp_path, monkeypatch, occupant):
+    (tmp_path / "checkpoints.sqlite").write_text("")
+    (tmp_path / "store").mkdir()
+    rca = tmp_path / "rca"
+    {
+        "empty directory": rca.mkdir,
+        "dangling link": lambda: rca.symlink_to("nowhere"),
+        "file": lambda: rca.write_text("x"),
+    }[occupant]()
+    before = (rca.lstat().st_ino, sorted(f.name for f in tmp_path.iterdir()))
+    no_temporary_directory(monkeypatch)
+    with pytest.raises(RcaError, match="exists; an RCA store is built once"):
+        build(tmp_path)
+    assert (rca.lstat().st_ino, sorted(f.name for f in tmp_path.iterdir())) == before
+
+
+@pytest.mark.relate
+def test_an_rca_that_appears_during_the_build_is_not_replaced(run, tmp_path, monkeypatch):
+    """Even an empty directory: a plain rename would replace it with the store."""
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
+    real = subprocess.run
+    made: list[int] = []
+
+    def someone_makes_rca(argv, *args, **kwargs):
+        if argv[1:2] == ["clone"]:
+            (copy / "rca").mkdir()
+            made.append((copy / "rca").stat().st_ino)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(rca_module.subprocess, "run", someone_makes_rca)
     with pytest.raises(RcaError, match="exists"):
         build(copy)
     assert (copy / "rca").is_dir() and not any((copy / "rca").iterdir())
+    assert (copy / "rca").stat().st_ino == made[0]  # the same directory, not a new one
     assert not list(copy.glob(".rca-*"))
 
 
 @pytest.mark.relate
-def test_a_second_build_while_one_runs_is_refused(run, tmp_path, monkeypatch):
-    """The first build has claimed rca when the second starts: the second is refused at
-    once, removes nothing, and the first completes."""
-    import shutil
-    import subprocess
-
+def test_references_are_checked_against_the_clone_not_the_run_store(run, tmp_path, monkeypatch):
+    """The clone lacks a GOVERNED_BY edge the run's store has (both ends are in both): a
+    refusal that names the pair must stop the build, not be linked end by end."""
     import preflight.rca as rca_module
 
-    copy = tmp_path / "run"
-    shutil.copytree(run.workdir, copy, ignore=shutil.ignore_patterns("rca"))
+    copy = copy_of(run, tmp_path)
+    real = subprocess.run
+
+    def clone_without_the_edge(argv, *args, **kwargs):
+        done = real(argv, *args, **kwargs)
+        if argv[1:2] == ["clone"]:
+            _write_plain(
+                Path(argv[3]),
+                "MATCH (:Resource {uri: 'demo://resource/backups'})-[g:GOVERNED_BY]->"
+                "(:Policy {id: 'backups-deny'}) DELETE g",
+            )
+        return done
+
+    monkeypatch.setattr(rca_module.subprocess, "run", clone_without_the_edge)
+    with pytest.raises(RcaError, match="call-k2: its evidence path is not a DENY path"):
+        build(copy)
+    assert not (copy / "rca").exists() and not list(copy.glob(".rca-*"))
+
+
+@pytest.mark.relate
+def test_two_builds_at_once_publish_one_store_and_the_other_fails(run, tmp_path, monkeypatch):
+    """Builds of one run are not kept apart: a second one started while the first is
+    cloning finishes first and publishes; the first then fails at its rename, leaves the
+    published store as it is and removes only its own directory."""
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
     real = subprocess.run
     second: list = []
 
     def second_build_during_clone(argv, *args, **kwargs):
         if argv[1:2] == ["clone"] and not second:
-            second.append("started")  # before the call, so a build that is not refused
-            try:  # cannot start a third one from its own clone
-                build(copy)
-                second[0] = "not refused"
-            except RcaError as exc:
-                second[0] = exc
+            second.append("started")  # before the call, so the second cannot start a third
+            second[0] = build(copy)
+            second.append((copy / "rca").stat().st_ino)
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(rca_module.subprocess, "run", second_build_during_clone)
-    first = build(copy)
-    assert isinstance(second[0], RcaError) and "exists" in str(second[0])
-    assert first == copy / "rca" and counts(copy / "rca")["Run"] == 4
+    with pytest.raises(RcaError, match="exists"):
+        build(copy)
+    assert second[0] == copy / "rca" and (copy / "rca").stat().st_ino == second[1]
+    assert counts(copy / "rca")["Run"] == 4
     assert not list(copy.glob(".rca-*"))
+
+
+LEFTOVER = """
+import sys, tempfile, time
+from pathlib import Path
+tmp = Path(tempfile.mkdtemp(dir=sys.argv[1], prefix=".rca-"))
+(tmp / "store").mkdir()
+(tmp / "store" / "partial").write_text("x")
+print(tmp, flush=True)
+sys.stdin.readline()
+(tmp / "store" / "late").write_text("y")
+print("wrote", flush=True)
+time.sleep(120)
+"""
+
+
+@pytest.mark.relate
+def test_a_dead_builds_directory_and_its_surviving_writer_do_not_touch_a_later_build(run, tmp_path):
+    """A killed build leaves its directory, and a process it started may still write
+    there. A later build is not blocked, never removes that directory, and its store gets
+    none of the late writes."""
+    copy = copy_of(run, tmp_path)
+    writer = subprocess.Popen(
+        [sys.executable, "-c", LEFTOVER, str(copy)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        old = Path(writer.stdout.readline().strip())
+        assert old.parent == copy and old.name.startswith(".rca-")
+        assert build(copy) == copy / "rca" and counts(copy / "rca")["Run"] == 4
+        writer.stdin.write("go\n")
+        writer.stdin.flush()
+        assert writer.stdout.readline().strip() == "wrote"
+    finally:
+        writer.send_signal(signal.SIGKILL)
+        writer.wait(timeout=30)
+        writer.stdin.close()
+        writer.stdout.close()
+    assert [d.name for d in copy.glob(".rca-*")] == [old.name]  # left, and the only one
+    assert sorted(f.name for f in (old / "store").iterdir()) == ["late", "partial"]
+    assert not (copy / "rca" / "late").exists() and not (copy / "rca" / "partial").exists()
+
+
+@pytest.mark.relate
+def test_a_load_that_fails_on_the_last_thread_publishes_nothing(run, tmp_path, monkeypatch):
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
+    real, loads = rca_module._write, []
+
+    def last_load_fails(store, statement, **files):
+        loads.append(store)
+        if len(loads) == 4:
+            raise RcaError("relate query (load): injected")
+        real(store, statement, **files)
+
+    monkeypatch.setattr(rca_module, "_write", last_load_fails)
+    with pytest.raises(RcaError, match="injected"):
+        build(copy)
+    assert len(loads) == 4 and not (copy / "rca").exists()
+    assert not list(copy.glob(".rca-*"))
+
+
+@pytest.mark.relate
+def test_without_a_rename_that_cannot_replace_nothing_is_published(run, tmp_path, monkeypatch):
+    """No fallback to a rename that could replace: the build fails and cleans up."""
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
+
+    def unsupported(src, dst):
+        raise OSError(errno.ENOSYS, "no rename that refuses to replace", str(dst))
+
+    monkeypatch.setattr(rca_module, "rename_noreplace", unsupported)
+    with pytest.raises(RcaError, match="could not be written: no rename that refuses"):
+        build(copy)
+    assert not (copy / "rca").exists() and not list(copy.glob(".rca-*"))
+
+
+@pytest.mark.relate
+def test_an_interrupt_right_after_the_rename_leaves_the_published_store(run, tmp_path, monkeypatch):
+    """The rename is the commit: what follows it cannot take the store back."""
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
+    real = rca_module.rename_noreplace
+
+    def renamed_then_interrupted(src, dst):
+        real(src, dst)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rca_module, "rename_noreplace", renamed_then_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        build(copy)
+    assert counts(copy / "rca")["Run"] == 4 and not list(copy.glob(".rca-*"))
+
+
+@pytest.mark.relate
+def test_a_cleanup_that_fails_after_publishing_is_a_warning_not_a_failure(
+    run, tmp_path, monkeypatch
+):
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
+
+    def cannot_remove(path):
+        raise OSError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(rca_module.shutil, "rmtree", cannot_remove)
+    with pytest.warns(RuntimeWarning, match="was left behind and could not be removed") as w:
+        rca = build(copy)
+    (left,) = copy.glob(".rca-*")
+    ours = [str(x.message) for x in w if x.category is RuntimeWarning]
+    assert len(ours) == 1 and str(left) in ours[0], [str(x.message) for x in w]
+    assert rca == copy / "rca" and counts(rca)["Run"] == 4
+
+
+@pytest.mark.relate
+@pytest.mark.parametrize("mode", ["wal", "delete"])
+def test_build_does_not_change_the_checkpoint_database(run, tmp_path, mode):
+    """LangGraph's saver would switch a database in DELETE mode to WAL just to read it."""
+    copy = copy_of(run, tmp_path)
+    db = copy / "checkpoints.sqlite"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute(f"PRAGMA journal_mode={mode}").fetchone() == (mode,)
+    before = db.read_bytes()
+    assert counts(build(copy))["Run"] == 4
+    assert db.read_bytes() == before
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone() == (mode,)
+
+
+@pytest.mark.relate
+def test_a_link_to_the_work_directory_that_changes_during_the_build_changes_nothing(
+    run, tmp_path, monkeypatch
+):
+    """The link is moved to a directory that holds one named like this build's own: the
+    build still works in, cleans up and publishes to the directory it was given."""
+    import preflight.rca as rca_module
+
+    copy = copy_of(run, tmp_path)
+    link, decoy = tmp_path / "link", tmp_path / "decoy"
+    link.symlink_to(copy)
+    decoy.mkdir()
+    real = subprocess.run
+    same_name: list[Path] = []
+
+    def link_moves_during_clone(argv, *args, **kwargs):
+        if argv[1:2] == ["clone"]:
+            same_name.append(decoy / Path(argv[3]).parent.name)
+            same_name[0].mkdir()
+            (same_name[0] / "keep").write_text("k")
+            link.unlink()
+            link.symlink_to(decoy)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(rca_module.subprocess, "run", link_moves_during_clone)
+    assert build(link) == copy / "rca" and counts(copy / "rca")["Run"] == 4
+    assert same_name[0].name.startswith(".rca-") and (same_name[0] / "keep").read_text() == "k"
+    assert sorted(f.name for f in decoy.iterdir()) == [same_name[0].name]
+    assert not list(copy.glob(".rca-*"))
+
+
+def test_build_touches_nothing_in_a_directory_that_is_not_a_runs(tmp_path, monkeypatch):
+    """Not even a directory named like one of its own."""
+    no_temporary_directory(monkeypatch)
+    (tmp_path / ".rca-build").mkdir()
+    (tmp_path / ".rca-build" / "notes").write_text("keep")
+    (tmp_path / "file").write_text("x")
+
+    def tree():
+        return sorted(str(f.relative_to(tmp_path)) for f in tmp_path.rglob("*"))
+
+    before = tree()
+    for not_a_run in (tmp_path, tmp_path / "nowhere", tmp_path / "file"):
+        with pytest.raises(RcaError, match="not a run's work directory"):
+            build(not_a_run)
+    (tmp_path / "checkpoints.sqlite").write_text("")  # still no store
+    with pytest.raises(RcaError, match="not a run's work directory"):
+        build(tmp_path)
+    (tmp_path / "checkpoints.sqlite").unlink()
+    assert tree() == before and (tmp_path / ".rca-build" / "notes").read_text() == "keep"
+
+
+def test_a_failed_cleanup_is_reported_with_the_failure_and_keeps_it(tmp_path, monkeypatch, capsys):
+    import preflight.rca as rca_module
+
+    (tmp_path / "checkpoints.sqlite").write_text("")
+    (tmp_path / "store").mkdir()
+
+    def clone_fails(argv, *args, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "disk full")
+
+    def cannot_remove(path):
+        raise OSError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(rca_module.subprocess, "run", clone_fails)
+    monkeypatch.setattr(rca_module.shutil, "rmtree", cannot_remove)
+    with pytest.raises(RcaError, match="relate clone: disk full") as e:
+        build(tmp_path)
+    (left,) = tmp_path.glob(".rca-*")
+    assert e.value.__notes__ == [
+        f"{left} was left behind and could not be removed: "
+        f"[Errno {errno.EACCES}] Permission denied: '{left}'"
+    ]
+    assert rca_module.main([str(tmp_path)]) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == "rca: relate clone: disk full" and "was left behind" in err[1]
+
+
+def test_rename_noreplace_moves_onto_nothing_and_replaces_nothing(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    (src / "f").write_text("x")
+    for occupy in (dst.mkdir, lambda: dst.write_text("y"), lambda: os.symlink("nowhere", dst)):
+        occupy()
+        with pytest.raises(FileExistsError):
+            rename_noreplace(src, dst)
+        assert (src / "f").read_text() == "x" and os.path.lexists(dst)
+        dst.rmdir() if dst.is_dir() and not dst.is_symlink() else dst.unlink()
+    rename_noreplace(src, dst)
+    assert (dst / "f").read_text() == "x" and not src.exists()
+    with pytest.raises(FileNotFoundError):
+        rename_noreplace(src, tmp_path / "other")
+
+
+def test_rename_noreplace_refuses_a_path_c_would_cut_short(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    for a, b in ((src, tmp_path / "dst\0x"), (tmp_path / "src\0x", tmp_path / "dst")):
+        with pytest.raises(ValueError, match="null byte"):
+            rename_noreplace(a, b)
+    assert src.is_dir() and not (tmp_path / "dst").exists()
+
+
+def test_rename_noreplace_without_the_operation_renames_nothing(tmp_path, monkeypatch):
+    import preflight.rca as rca_module
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    monkeypatch.setattr(rca_module.ctypes, "CDLL", lambda *a, **k: object())  # no such symbol
+    with pytest.raises(OSError) as e:
+        rename_noreplace(src, dst)
+    assert e.value.errno == errno.ENOSYS and src.is_dir() and not dst.exists()
