@@ -321,6 +321,12 @@ def test_link_evidence_matches_pairs_and_paths():
         assert link_evidence(row("c", code), GRAPH) == []
     # refused for another reason than a policy (not granted, not listed): no path to link
     assert link_evidence(row("c", "TOOL_NOT_ELIGIBLE", "fixture::purge_backups"), GRAPH) == []
+    # an empty list, not anything else that is false or empty
+    for not_a_list in (False, "", {}, None, ["path"]):
+        for code in ("TOOL_NOT_ELIGIBLE", "ALLOW", "DENY_ANCESTOR"):
+            bad = {**row("c", code, "fixture::purge_backups"), "evidence": not_a_list}
+            with pytest.raises(RcaError, match="c: its evidence is not a list of objects"):
+                link_evidence(bad, GRAPH)
 
 
 def test_call_names_refuses_a_reused_call_id():
@@ -432,6 +438,8 @@ def test_document_checks_every_reference():
     added = {"1": Added([H]), "2": Added([A]), "3": Added([T], [row("c1")])}
     doc = document("t", trace("1", "2", "3", edges=[("2", "1"), ("3", "2")]), added, GRAPH)
     assert [c["name"] for c in doc["calls"]] == ["archive"]
+    named = document("thread-1", trace("1", "2", "3"), added, GRAPH)
+    assert (named["run"], named["trace_id"]) == ("thread-1", "t")  # each from its own source
     lossy = trace("1", "2", "3")
     lossy["steps"][1]["projection_lossy"] = True
     lossy["steps"][2]["projection_lossy"] = False
@@ -464,6 +472,21 @@ def test_document_checks_every_reference():
     ]
     counted = expected_counts([got])
     assert (counted["Unresolved"], counted["JUDGED_UNRESOLVED"], counted["JUDGED"]) == (1, 1, 2)
+    for not_toolgraphs in (
+        {},
+        "fixture::archive",
+        {"candidate": "fixture::archive", "reason": "NOT_GRANTED"},  # no tool_key at all
+        {"candidate": "fixture::archive", "tool_key": None, "reason": "NOT_GRANTED"},
+        {"candidate": None, "tool_key": None, "reason": "TOOL_NOT_FOUND"},
+        {"candidate": "x", "tool_key": None, "reason": None},
+    ):
+        with pytest.raises(RcaError, match="e1 has a rejected row that is not toolgraph's"):
+            document(
+                "t", trace("1", "2", "3"), answers | {"3": Added([judged(not_toolgraphs)])}, GRAPH
+            )
+    ambiguous = {"candidate": "purge", "tool_key": None, "reason": "AMBIGUOUS_TOOL"}
+    kept = document("t", trace("1", "2", "3"), answers | {"3": Added([judged(ambiguous)])}, GRAPH)
+    assert [u["reason"] for u in kept["unresolved"]] == ["AMBIGUOUS_TOOL"]
     gone = {"candidate": "x", "tool_key": "fixture::gone", "reason": "DENY_VIOLATION"}
     with pytest.raises(RcaError, match="eligible_tools names 'fixture::gone'"):
         document("t", trace("1", "2", "3"), answers | {"3": Added([judged(gone)])}, GRAPH)

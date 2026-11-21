@@ -61,6 +61,8 @@ TRACEGRAPH = Path(sys.executable).with_name(
 LABELS = ("Run", "Step", "Task", "Call", "Evidence", "Unresolved")
 #: The refusals the guarded node logs without a tool key (``demo.agent.Guarded``).
 UNKEYED = ("MULTI_CALL", "INVALID_CALL", "UNKNOWN_TOOL")
+#: The reasons toolgraph 0.4.1 rejects a candidate it resolved to no tool (a null key).
+UNRESOLVED = ("TOOL_NOT_FOUND", "AMBIGUOUS_TOOL")
 log = logging.getLogger(__name__)
 RELATIONSHIPS = (
     "IN_RUN",
@@ -163,8 +165,9 @@ def attribute(hist: list) -> dict[str, Added]:
     gate-log rows it adds must be one per call when the gate answered that turn and none
     otherwise: a call left unanswered by the next step, a call without its row, a row
     without its call, and a row or a result on another step all stop here. A thread whose
-    last checkpoint ends on a turn with calls is accepted: the run stopped before anything
-    answered them, so the gate decided nothing and there is no call to record.
+    last checkpoint ends on a turn with calls is accepted: the checkpoints hold no answer
+    and no gate decision for them, so there is no call to record (what happened after
+    that checkpoint, they cannot say).
     """
     added: dict[str, Added] = {}
     writer: dict[str, str] = {}
@@ -329,14 +332,17 @@ def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]
     """The (resource, policy) pairs a gate-log row's evidence names, each one matched.
 
     ``DENY_DESCENDANT``/``DENY_ANCESTOR`` carry ``{at, policy}`` and need at least one;
-    ``TOOL_NOT_ELIGIBLE`` carries toolgraph's ``{path}``, one per DENY path, and none when
-    the tool was refused for another reason (not granted, not in the eligible list, no such
-    agent: ``preflight.gate``). Each entry must match the store; pairs repeat at most once.
-    Other codes carry no evidence to link and must carry none. A policy refusal whose
-    paths were removed from the row reads as one without paths: the row holds no reason
-    to tell them apart.
+    ``TOOL_NOT_ELIGIBLE`` carries toolgraph's ``{path}``, one per path toolgraph returned
+    for the reason it rejected the tool, and none when the tool was refused for another
+    reason (not granted, not in the eligible list, no such agent: ``preflight.gate``).
+    The evidence must be a list of objects; each entry must match the store; pairs repeat
+    at most once. Other codes carry no evidence to link and must carry none. A policy
+    refusal whose paths were removed from the gate-log row reads as one without paths:
+    the row alone holds no reason to tell them apart (the tool result beside it does).
     """
-    code, evidence = row["code"], row.get("evidence") or []
+    code, evidence = row["code"], row.get("evidence")
+    if not isinstance(evidence, list) or not all(isinstance(e, dict) for e in evidence):
+        raise RcaError(f"{row['tool_call_id']}: its evidence is not a list of objects")
     if code in ("DENY_DESCENDANT", "DENY_ANCESTOR"):
         pairs = []
         for e in evidence:
@@ -432,7 +438,18 @@ def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGra
                         }
                     )
                 for r in body["rejected"]:
-                    if r.get("tool_key") is None:  # toolgraph resolved the candidate to no tool
+                    if (
+                        not isinstance(r, dict)
+                        or "tool_key" not in r
+                        or not isinstance(r.get("candidate"), str)
+                        or not isinstance(r.get("reason"), str)
+                        or (r["tool_key"] is None and r["reason"] not in UNRESOLVED)
+                    ):
+                        raise RcaError(
+                            f"{thread}: eligible_tools result {m.tool_call_id} has a rejected "
+                            "row that is not toolgraph's"
+                        )
+                    if r["tool_key"] is None:  # toolgraph resolved the candidate to no tool
                         doc["unresolved"].append(
                             {
                                 "step_id": sid,
