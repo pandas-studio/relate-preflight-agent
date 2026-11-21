@@ -234,6 +234,31 @@ def test_malformed_replays_are_refused(tmp_path, data, message):
         load_replay(_write(tmp_path, data))
 
 
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        # YAML allows keys of two types; json.dumps cannot sort them, so neither the
+        # check nor the story could handle the call
+        ("item_id: tmp-1", "item_id: {1: x, b: y}", "t: must be JSON values under string keys"),
+        ("item_id: tmp-1", "item_id: .nan", "t: must be JSON values under string keys"),
+        ("- tmp-1", "- {2: x, c: y}", "t: must be JSON values under string keys"),
+        ("task: do it", "task: {1: x, b: y}", "t: must be JSON values under string keys"),
+        # a turn's content that is not text
+        ("content: ok", "content: [{type: text, text: 3}]", "t step 1: the turn's content"),
+        ("content: ok", "content: 3", "t step 1: the turn's content"),
+    ],
+)
+def test_a_value_the_run_could_not_compare_or_print_is_refused_at_load(tmp_path, old, new, message):
+    text = yaml.safe_dump(_thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}]), sort_keys=False)
+    assert text.count(old) == 1, text
+    good, bad = tmp_path / "good.yaml", tmp_path / "bad.yaml"
+    good.write_text(text, encoding="utf-8")
+    bad.write_text(text.replace(old, new), encoding="utf-8")
+    assert load_replay(good).threads[0].id == "t"
+    with pytest.raises(ReplayError, match=message):
+        load_replay(bad)
+
+
 def _model(tmp_path):
     data = _thread([{"ai": CALL}, {"expect": [ROW], "ai": DONE}])
     thread = load_replay(_write(tmp_path, data)).threads[0]
@@ -811,6 +836,32 @@ def test_a_failed_check_is_always_printed_with_what_was_expected(verbose, capsys
     assert lines[-2:] == ['[FAIL] a: two: {"n": 1}', '       expected: {"n": 1.0}']
     assert (report.passed, report.failures) == (1, ["a: two"])
     assert report.summary() == "checks: 1 ok, 1 failed"
+
+
+# --- a thread's story in a run (demo/__main__.py print_story) ---
+
+
+def test_a_story_is_printed_and_one_that_cannot_be_built_fails_the_run_on_one_line(capsys):
+    same_files = {"dirs": [], "files": {}}
+    good = {"messages": [HumanMessage("hi"), AIMessage("done")], "gate_log": []}
+    report = demo_main.Report()
+    demo_main.print_story("t", "scripted", good, same_files, same_files, report)
+    assert capsys.readouterr().out.splitlines() == [
+        "── t ── model turns: scripted ──",
+        "user   hi",
+        "agent  done",
+        "files  unchanged",
+    ]
+    assert report.failures == []
+    # a reply with no call before it, in a thread whose id holds a line break
+    bad = {"messages": [ToolMessage("x\nRESULT: PASS", tool_call_id="c\n1")], "gate_log": []}
+    demo_main.print_story("t\nRESULT: PASS", "scripted", bad, same_files, same_files, report)
+    out = capsys.readouterr().out
+    assert out.splitlines() == [
+        "[FAIL] t\\nRESULT: PASS: no story: ToolMessage where a request or a model turn belongs"
+    ]
+    assert report.failures == ["t\\nRESULT: PASS: story"]
+    assert report.summary().splitlines() == ["checks: 0 ok, 1 failed"]
 
 
 # --- what a run needs installed (demo/__main__.py missing_prerequisites) ---

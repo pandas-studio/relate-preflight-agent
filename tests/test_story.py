@@ -182,29 +182,6 @@ def test_values_that_do_not_describe_one_run_make_no_story(messages, gate_log, m
         lines(messages, gate_log)
 
 
-@pytest.mark.parametrize(
-    "messages, gate_log, error",
-    [
-        # arguments json.dumps cannot sort, on a call the gate answered
-        (
-            [
-                ai("", ("c1", "nope", {"a": {1: "x", "b": "y"}})),
-                reply("c1", "nope", {"code": "UNKNOWN_TOOL", "detail": "d"}, ok=False),
-            ],
-            [row("c1", "UNKNOWN_TOOL", tool=None)],
-            "TypeError: ",
-        ),
-        # a text block whose text is not a string
-        ([AIMessage(content=[{"type": "text", "text": 3}])], [], "TypeError: "),
-        # a gate log row that is not a row
-        ([CALL, ANSWER], [{"tool_call_id": "c1"}], "KeyError: "),
-    ],
-)
-def test_whatever_a_value_makes_the_story_raise_is_a_story_error(messages, gate_log, error):
-    with pytest.raises(StoryError, match=error):
-        lines(messages, gate_log)
-
-
 def test_search_and_eligibility_answers_read_as_ranks_and_verdicts():
     found = {"results": [{"key": "fixture::purge", "score": 0.5}, {"key": "disk_usage"}]}
     judged = {
@@ -296,7 +273,18 @@ def test_a_read_reply_that_is_an_error_or_another_shape_is_still_shown(name, bod
         # only tree/<name> to archive/<name> is called a move
         ({"tree/a": "a"}, {"other/a": "a"}, "other/a created · tree/a removed"),
         ({"x/a": "a"}, {"archive/a": "a"}, "archive/a created · x/a removed"),
-        ({"tree/d/a": "a"}, {"archive/d/a": "a"}, "tree/d/a → archive/d/a"),
+        ({"tree/d/a": "a"}, {"archive/d/a": "a"}, "archive/d/a created · tree/d/a removed"),
+        (
+            {"tree/tree/a": "a"},
+            {"archive/tree/a": "a"},
+            "archive/tree/a created · tree/tree/a removed",
+        ),
+        # a file that was already in the archive is not where the removed one went
+        (
+            {"tree/a": "a", "archive/a": "a"},
+            {"archive/a": "a"},
+            "tree/a removed · 1 unchanged",
+        ),
         ({"tree/a": "a", "tree/b": "b"}, {"tree/b": "b"}, "tree/a removed · 1 unchanged"),
         ({"tree/a": "a"}, {"tree/a": "a", "tree/c": "c"}, "tree/c created · 1 unchanged"),
         ({"tree/a": "a"}, {"tree/a": "A"}, "tree/a changed"),

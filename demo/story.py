@@ -159,9 +159,12 @@ def files_line(before: dict, after: dict) -> str:
     made = sorted(set(new) - set(old))
     events = []
     for path in gone:
-        # the one move the fixture makes: archive renames tree/<name> to archive/<name>
-        moved = "archive/" + path.removeprefix("tree/")
-        if path.startswith("tree/") and moved in made and new[moved] == old[path]:
+        # the one move the fixture makes: archive renames tree/<id> to archive/<id>,
+        # and an id has no "/" in it
+        name = path.removeprefix("tree/")
+        moved = "archive/" + name
+        is_item = path.startswith("tree/") and "/" not in name
+        if is_item and moved in made and new[moved] == old[path]:
             made.remove(moved)
             events.append((path, f"{show(path)} → {show(moved)}"))
         else:
@@ -179,25 +182,6 @@ def files_line(before: dict, after: dict) -> str:
 
 
 def thread_lines(
-    thread_id: str,
-    source: str,
-    messages: list,
-    gate_log: list[dict],
-    before: dict,
-    after: dict,
-) -> list[str]:
-    """``_thread_lines``, with one way to fail: whatever a value makes it raise (a mapping
-    with keys of two types, a text block that is not text) is a ``StoryError``, so the
-    caller reports it and the run goes on to its other threads and its RESULT line."""
-    try:
-        return _thread_lines(thread_id, source, messages, gate_log, before, after)
-    except StoryError:
-        raise
-    except Exception as exc:
-        raise StoryError(f"{type(exc).__name__}: {exc}") from exc
-
-
-def _thread_lines(
     thread_id: str,
     source: str,
     messages: list,

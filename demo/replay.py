@@ -227,9 +227,11 @@ def load_replay(path: Path) -> Replay:
         raise ReplayError(f"{path}: source must be one of {SOURCES}")
     threads = []
     for t in data["threads"]:
+        _comparable(t, f"{t['id']}")
         steps = []
         pending: list[str] = []
         for i, s in enumerate(t["steps"]):
+            _readable(s["ai"].get("content", ""), f"{t['id']} step {i}")
             expect = tuple(s.get("expect", []))
             for row in expect:
                 if set(row) != _ROW_KEYS:
@@ -258,6 +260,24 @@ def load_replay(path: Path) -> Replay:
             )
         )
     return Replay(data["source"], tuple(threads), _rca(data.get("rca"), path))
+
+
+def _comparable(thread: dict, where: str) -> None:
+    """Refuse at load a thread the run could not compare afterwards: ``same`` sorts keys,
+    so a mapping with keys of two types (YAML allows ``{1: a, b: c}``) or a NaN would
+    stop the check, or the printed story, with an exception instead of a result."""
+    try:
+        canon(thread)
+    except (TypeError, ValueError) as exc:
+        raise ReplayError(f"{where}: must be JSON values under string keys ({exc})") from exc
+
+
+def _readable(content: object, where: str) -> None:
+    """A turn's content is text: a string, or blocks whose ``text`` is one (``text_of``)."""
+    try:
+        text_of(content)
+    except TypeError as exc:
+        raise ReplayError(f"{where}: the turn's content must be text ({exc})") from exc
 
 
 def _rca(spec: object, where: object) -> dict[str, list] | None:

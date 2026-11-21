@@ -149,20 +149,7 @@ async def run_replay(
                     return 1
                 after = manifest(rt.demo_root)
                 print()
-                try:
-                    story = thread_lines(
-                        thread.id,
-                        replay.source,
-                        state["messages"],
-                        state["gate_log"],
-                        before,
-                        after,
-                    )
-                except StoryError as exc:
-                    print(f"[FAIL] {show(thread.id)}: no story: {show(str(exc))}")
-                    report.failures.append(f"{show(thread.id)}: story")
-                else:
-                    print("\n".join(story))
+                print_story(thread.id, replay.source, state, before, after, report)
                 report.expect(f"{thread.id}: every step used", model.consumed, len(thread.steps))
                 live[thread.id] = state["messages"]
                 logs[thread.id] = state["gate_log"]
@@ -225,6 +212,20 @@ async def run_replay(
     if rca_store is not None:
         print_rca(workdir / "rca")
     return 1 if report.failures else 0
+
+
+def print_story(
+    thread_id: str, source: str, state: dict, before: dict, after: dict, report: Report
+) -> None:
+    """The finished thread as lines (``demo/story.py``), or a failure of the run by name
+    when its messages and gate log do not describe one run."""
+    try:
+        story = thread_lines(thread_id, source, state["messages"], state["gate_log"], before, after)
+    except StoryError as exc:
+        print(f"[FAIL] {show(thread_id)}: no story: {show(str(exc))}")
+        report.failures.append(f"{show(thread_id)}: story")
+        return
+    print("\n".join(story))
 
 
 def run_rca(workdir: Path, expected: dict | None, check: bool, report: Report) -> Path | None:
