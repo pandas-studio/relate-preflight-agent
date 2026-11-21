@@ -85,7 +85,7 @@ rca store: demo-run/rca
   ask it: scripts/relate query --database demo-run/rca --read-only --jsonl "MATCH (c:Call)-[:BLOCKED_BY]->(:Evidence)-[:UNDER]->(p:Policy) RETURN p.id AS policy, count(DISTINCT c) AS refusals ORDER BY policy"
 ```
 
-To run it again, remove `demo-run` or pass another `--workdir`; a run refuses a directory that is not empty. On an empty uv cache the install took about 10–11 s and the replay about 15–16 s, on macOS and on an ubuntu CI runner ([macOS](spikes/results/install-macos.txt), [Linux](spikes/results/install-linux.txt)).
+To run it again, remove `demo-run` or pass another `--workdir`; a run refuses a directory that is not empty. On an empty uv cache the install took about 10 s and the replay about 15 s, on macOS and on an ubuntu CI runner ([macOS](spikes/results/install-macos.txt), [Linux](spikes/results/install-linux.txt)).
 
 What happens in the two main conversations:
 
