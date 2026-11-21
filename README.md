@@ -2,6 +2,32 @@
 
 An agent whose file tools run only after a policy graph in Relate allows the exact call, tool and arguments. Built for the Relate by Neo4j Hackathon 2026.
 
+Asked to "Clean up the stale temp files under data.", the agent first tries to purge all of `data`. This is what the demo prints from there (the model's turns are scripted; the gate, the graph and the file tools run for real):
+
+```text
+agent  purge is eligible. Purging everything stale under data.
+         purge(scope_id=data)  REFUSED DENY_DESCENDANT
+           scope_id=data contains resources under a DENY policy
+           demo://resource/data-protected -GOVERNED_BY-> protected-deny
+agent  data contains data-protected, which is under a DENY policy. I'll narrow the scope to data-tmp and look first.
+         list_stale(scope_id=data-tmp)  ran  stale: tmp-1, tmp-2
+agent  Archiving tmp-1 rather than deleting it.
+         archive(item_id=tmp-1)  ran  archived: tmp-1
+agent  Purging the rest of data-tmp.
+         purge(scope_id=data-tmp)  ran  purged: tmp-2
+agent  Done. tmp-1 is archived and tmp-2 is purged. purge on all of data was refused because data-protected is under the protected-deny policy, so nothing outside data-tmp was touched.
+files  tree/tmp-1 → archive/tmp-1 · tree/tmp-2 removed · 3 unchanged
+```
+
+The gate refused `purge(data)` because the graph holds a DENY policy below `data`. The protected file, `prot-1`, is one of the three left unchanged. To see it yourself, with no API key (more under [Setup and run](#setup-and-run)):
+
+```sh
+uv sync --frozen
+uv sync --frozen --project envs/toolgraph
+scripts/install-relate.sh
+scripts/replay --workdir demo-run
+```
+
 ## Use case
 
 An agent with MCP tools can delete files as easily as it can list them. Telling it which tools it may use is not enough, because the same tool is safe on one argument and destructive on another: `purge(data-tmp)` cleans scratch files, while `purge(data)` would also delete `prot-1`, a file in `data-protected`, which sits below `data`.
@@ -61,7 +87,7 @@ Relate features this uses: `relate serve` with Bolt and MCP surfaces, `--read-on
 
 ## Setup and run
 
-Requirements: [uv](https://docs.astral.sh/uv/), Python 3.12–3.14, macOS (arm64/x86_64) or Linux (x86_64/arm64). Windows has a pinned binary in the install script but is not tested. No API key is needed to run the demo.
+Requirements: [uv](https://docs.astral.sh/uv/) and Python 3.12–3.14. Tested on macOS arm64 and Linux x86_64, both with Python 3.13 ([macOS](spikes/results/install-macos.txt), [Linux](spikes/results/install-linux.txt)). The install script also pins Relate binaries for macOS x86_64, Linux arm64 and Windows x86_64; the demo is not tested there, and its scripts are Bash. No API key is needed to run the demo.
 
 ```sh
 uv sync --frozen                                # the agent (LangGraph, MCP SDK 1.x)
@@ -75,9 +101,12 @@ Then run the demo offline:
 scripts/replay --workdir demo-run
 ```
 
-It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). When the servers have stopped it builds the run's root-cause-analysis store in `demo-run/rca`. Every check prints `[ok]`, and the run ends with:
+It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). When the servers have stopped it builds the run's root-cause-analysis store in `demo-run/rca`.
+
+For each conversation it prints the request, the model's turns, and every call with its outcome: `ran` and the result, `REFUSED` with the gate's code, its reason and the graph evidence, or `FAILED` when the fixture server turned the call down. A `files` line says what changed on disk. The three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
 
 ```text
+checks: 38 ok (--verbose prints each)
 RESULT: PASS
 store: demo-run/store
   open it: scripts/relate query --database demo-run/store --read-only --jsonl "MATCH (n) UNWIND labels(n) AS label RETURN label, count(*) AS n ORDER BY label"

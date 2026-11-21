@@ -4,15 +4,47 @@
 # the model turns come from the file. No API key is read, and nothing is traced.
 # The run then builds its root-cause-analysis store, <workdir>/rca, and checks
 # what that store answers against the file as well (preflight/rca.py).
-#   scripts/replay [--workdir DIR] [replay-file]   (default demo/replays/cleanup.yaml)
+#   scripts/replay [--workdir DIR] [--verbose] [replay-file]
+# in any order; the file defaults to demo/replays/cleanup.yaml, and --verbose
+# prints every check. A DIR that starts with "-" is written ./-name.
 # A replay file needs an rca section for this; one without it is checked with
 #   .venv/bin/python -I -m demo --replay FILE --check
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+usage() {
+  echo "usage: scripts/replay [--workdir DIR] [--verbose] [replay-file]" >&2
+  exit 2
+}
 workdir=()
-if [[ "${1:-}" == "--workdir" ]]; then workdir=(--workdir "$2"); shift 2; fi
-file="${1:-$REPO/demo/replays/cleanup.yaml}"
+verbose=()
+file=""
+while (($#)); do
+  case "$1" in
+    --workdir)
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
+      workdir=(--workdir "$2")
+      shift 2
+      ;;
+    --verbose)
+      verbose=(--verbose)
+      shift
+      ;;
+    -*) usage ;;
+    *)
+      [[ -z "$file" && -n "$1" ]] || usage
+      file="$1"
+      shift
+      ;;
+  esac
+done
+file="${file:-$REPO/demo/replays/cleanup.yaml}"
+python="$REPO/.venv/bin/python"
+if [[ ! -f "$python" || ! -x "$python" ]]; then
+  echo "no .venv here: run uv sync --frozen (README: Setup and run)" >&2
+  exit 2
+fi
 cd "$REPO"
 exec env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
   -u LANGFUSE_PUBLIC_KEY -u LANGFUSE_SECRET_KEY -u LANGFUSE_BASE_URL -u LANGFUSE_HOST \
-  "$REPO/.venv/bin/python" -I -m demo --replay "$file" --check --rca ${workdir[@]+"${workdir[@]}"}
+  "$python" -I -m demo --replay "$file" --check --rca \
+  ${workdir[@]+"${workdir[@]}"} ${verbose[@]+"${verbose[@]}"}

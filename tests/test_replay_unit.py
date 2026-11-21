@@ -652,8 +652,13 @@ def test_the_replay_file_states_every_rca_question():
 def test_rca_stage_passes_when_every_question_has_the_files_rows(monkeypatch, tmp_path, capsys):
     report, stage = _stage(monkeypatch, tmp_path)
     assert stage(json.loads(json.dumps(ANSWERS))) == tmp_path / "rca"
-    assert report.failures == []
-    assert capsys.readouterr().out.count("[ok] rca: ") == 4
+    assert report.failures == [] and report.passed == 4
+    out = capsys.readouterr().out
+    assert "[ok]" not in out  # a passed check is counted, and printed only under --verbose
+    lines = out.splitlines()
+    at = lines.index(QUERIES["refusals"][0])
+    assert lines[at + 1 : at + 3] == ["  step  call  policy", "  2     c1    p"]
+    assert all(QUERIES[name][0] in lines for name in ANSWERS)
 
 
 @pytest.mark.parametrize(
@@ -690,9 +695,10 @@ def test_rca_stage_without_check_prints_the_answers(monkeypatch, tmp_path, capsy
     report, stage = _stage(monkeypatch, tmp_path)
     assert stage(None, check=False) == tmp_path / "rca"
     assert report.failures == []
-    out = capsys.readouterr().out
-    assert f"rca: {QUERIES['refusals'][0]}:" in out
-    assert '  {"call": "c1", "policy": "p", "step": 2}' in out.splitlines()
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index(QUERIES["requests"][0])
+    assert lines[at + 1 : at + 3] == ["  search_rank  eligible", "  1            [true]"]
+    assert report.passed == 0  # nothing was compared
 
 
 def test_a_failed_build_fails_the_run_with_its_notes(monkeypatch, tmp_path, capsys):
@@ -777,4 +783,139 @@ def test_readme_shows_the_lines_a_replay_ends_with(capsys):
     demo_main.print_store(Path("demo-run"))
     demo_main.print_rca(Path("demo-run") / "rca")
     readme = (REPLAY.parent.parent.parent / "README.md").read_text(encoding="utf-8")
-    assert "```text\nRESULT: PASS\n" + capsys.readouterr().out + "```\n" in readme
+    # the checks line with its count is compared with a real run in test_replay_e2e.py
+    ends = "checks: 38 ok (--verbose prints each)\nRESULT: PASS\n" + capsys.readouterr().out
+    assert "```text\n" + ends + "```\n" in readme
+
+
+# --- the run's checks (demo/__main__.py Report) ---
+
+
+def test_a_passed_check_is_counted_and_printed_only_when_verbose(capsys):
+    quiet, loud = demo_main.Report(), demo_main.Report(verbose=True)
+    for report in (quiet, loud):
+        report.expect("a: one", {"n": 1}, {"n": 1})
+        report.expect("a: two", [], [])
+    assert capsys.readouterr().out.splitlines() == ['[ok] a: one: {"n": 1}', "[ok] a: two: []"]
+    assert (quiet.passed, quiet.failures) == (loud.passed, loud.failures) == (2, [])
+    assert quiet.summary() == "checks: 2 ok (--verbose prints each)"
+    assert loud.summary() == "checks: 2 ok"
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_a_failed_check_is_always_printed_with_what_was_expected(verbose, capsys):
+    report = demo_main.Report(verbose)
+    report.expect("a: one", {"n": 1}, {"n": 1})
+    report.expect("a: two", {"n": 1}, {"n": 1.0})
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2:] == ['[FAIL] a: two: {"n": 1}', '       expected: {"n": 1.0}']
+    assert (report.passed, report.failures) == (1, ["a: two"])
+    assert report.summary() == "checks: 1 ok, 1 failed"
+
+
+# --- what a run needs installed (demo/__main__.py missing_prerequisites) ---
+
+PROGRAMS = {
+    "RELATE_BIN": ("Relate CLI", "scripts/install-relate.sh"),
+    "TOOLGRAPH_BIN": ("toolgraph", "uv sync --frozen --project envs/toolgraph"),
+    "TRACEGRAPH": ("tracegraph", "uv sync --frozen"),
+}
+
+
+def _programs(monkeypatch, tmp_path, **state) -> dict[str, Path]:
+    """The three programs as files under ``tmp_path``: each ``ok`` unless ``state`` says
+    ``missing``, ``dir`` or ``plain`` (a file without the execute bit)."""
+    paths = {}
+    (tmp_path / "bin").mkdir()
+    for name in PROGRAMS:
+        path = tmp_path / "bin" / name.lower()
+        kind = state.get(name, "ok")
+        if kind == "dir":
+            path.mkdir()
+        elif kind != "missing":
+            path.write_text("#!/bin/sh\n")
+            path.chmod(0o755 if kind == "ok" else 0o644)
+        monkeypatch.setattr(demo_main, name, path)
+        paths[name] = path
+    return paths
+
+
+def _never_started(monkeypatch):
+    def started(*args, **kwargs):  # a live run costs money: never start one from here
+        raise AssertionError("the run started")
+
+    monkeypatch.setattr(demo_main, "run_live", started)
+    monkeypatch.setattr(demo_main, "run_replay", started)
+    monkeypatch.setattr(demo_main.tempfile, "mkdtemp", started)
+
+
+@pytest.mark.parametrize(
+    "mode, state, named",
+    [
+        (["--replay", str(REPLAY)], {"RELATE_BIN": "missing"}, ["RELATE_BIN"]),
+        (["--replay", str(REPLAY)], {"TOOLGRAPH_BIN": "missing"}, ["TOOLGRAPH_BIN"]),
+        (["--replay", str(REPLAY)], {"RELATE_BIN": "dir"}, ["RELATE_BIN"]),
+        (
+            ["--replay", str(REPLAY), "--check", "--rca"],
+            {"RELATE_BIN": "missing", "TOOLGRAPH_BIN": "missing", "TRACEGRAPH": "missing"},
+            ["RELATE_BIN", "TOOLGRAPH_BIN", "TRACEGRAPH"],
+        ),
+        (["--replay", str(REPLAY), "--rca"], {"TRACEGRAPH": "dir"}, ["TRACEGRAPH"]),
+        (["--live", "task"], {"TOOLGRAPH_BIN": "missing"}, ["TOOLGRAPH_BIN"]),
+    ],
+)
+@pytest.mark.parametrize("given", [True, False])
+def test_a_missing_program_stops_the_run_before_any_directory(
+    mode, state, named, given, monkeypatch, tmp_path, capsys
+):
+    paths = _programs(monkeypatch, tmp_path, **state)
+    _never_started(monkeypatch)
+    workdir = tmp_path / "work"
+    assert demo_main.main(mode + (["--workdir", str(workdir)] if given else [])) == 2
+    assert not workdir.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        f"{PROGRAMS[n][0]} not found ({paths[n]}): run {PROGRAMS[n][1]}" for n in named
+    ]
+
+
+def test_a_program_without_the_execute_bit_is_told_apart(monkeypatch, tmp_path, capsys):
+    paths = _programs(monkeypatch, tmp_path, RELATE_BIN="plain", TOOLGRAPH_BIN="plain")
+    _never_started(monkeypatch)
+    assert demo_main.main(["--replay", str(REPLAY), "--workdir", str(tmp_path / "work")]) == 2
+    assert not (tmp_path / "work").exists()
+    assert capsys.readouterr().err.splitlines() == [
+        f"Relate CLI is not executable ({paths['RELATE_BIN']}): run chmod +x {paths['RELATE_BIN']}",
+        f"toolgraph is not executable ({paths['TOOLGRAPH_BIN']}): "
+        f"run chmod +x {paths['TOOLGRAPH_BIN']}",
+    ]
+
+
+def test_a_program_inside_the_repository_is_named_from_its_root(monkeypatch):
+    monkeypatch.setattr(demo_main, "RELATE_BIN", demo_main.REPO / "no such dir" / "relate")
+    monkeypatch.setattr(demo_main, "TOOLGRAPH_BIN", Path(__file__))  # a file, never executable
+    monkeypatch.setattr(demo_main, "TRACEGRAPH", demo_main.REPO / "nope")
+    assert demo_main.missing_prerequisites(rca=False) == [
+        "Relate CLI not found (no such dir/relate): run scripts/install-relate.sh",
+        "toolgraph is not executable (tests/test_replay_unit.py): "
+        "run chmod +x tests/test_replay_unit.py",
+    ]
+
+
+@pytest.mark.parametrize("rca", [False, True])
+def test_tracegraph_is_needed_only_for_the_rca_stage(rca, monkeypatch, tmp_path, capsys):
+    """And a run with everything installed starts, with the flags it was given."""
+    _programs(monkeypatch, tmp_path, TRACEGRAPH="missing")
+    seen = []
+
+    async def run_replay(*args):
+        seen.append(args)
+        return 0
+
+    monkeypatch.setattr(demo_main, "run_replay", run_replay)
+    workdir = tmp_path / "work"
+    argv = ["--replay", str(REPLAY), "--verbose", "--workdir", str(workdir)]
+    assert demo_main.main(argv + (["--rca"] if rca else [])) == (2 if rca else 0)
+    assert seen == ([] if rca else [(REPLAY, workdir, False, False, True)])
+    assert ("tracegraph not found" in capsys.readouterr().err) is rca

@@ -1,6 +1,6 @@
 """Run the demo agent.
 
-    python -I -m demo --replay demo/replays/cleanup.yaml [--check] [--workdir DIR]
+    python -I -m demo --replay demo/replays/cleanup.yaml [--check] [--verbose] [--workdir DIR]
     python -I -m demo --live "clean up stale temp files under data" [--workdir DIR]
 
 Both start from an empty work directory (a new temporary one by default):
@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import secrets
 import shlex
 import sys
@@ -53,10 +54,12 @@ from demo.replay import (
     token_leaks,
 )
 from demo.runtime import open_runtime
+from demo.story import StoryError, table, thread_lines
 from demo.tracing import TracingError, open_tracing
 from preflight.apikey import ANTHROPIC, OPENAI, read_key
 from preflight.embeddings import ProviderSpec
-from preflight.rca import QUERIES, RcaError, build, run_queries
+from preflight.paths import RELATE_BIN, REPO, TOOLGRAPH_BIN
+from preflight.rca import QUERIES, TRACEGRAPH, RcaError, build, run_queries
 
 LIVE_MODEL = "claude-opus-5-5"
 RECURSION_LIMIT = 40
@@ -67,27 +70,59 @@ RCA_INSPECT = (
 )
 
 
+#: The order a question's columns are shown in (its RETURN order); rows keep every key.
+COLUMNS = {
+    "refusals": ("thread", "step", "call", "name", "code", "at", "policy"),
+    "requests": (
+        "thread",
+        "step",
+        "request",
+        "name",
+        "code",
+        "search_rank",
+        "eligible",
+        "reasons",
+    ),
+    "policies": ("policy", "refusals", "threads"),
+}
+
+
 class Report:
-    def __init__(self):
+    """The run's checks. A failed one is always printed; a passed one only under ``verbose``."""
+
+    def __init__(self, verbose: bool = False):
+        self.verbose = verbose
+        self.passed = 0
         self.failures: list[str] = []
 
     def expect(self, label: str, actual, expected) -> None:
         ok = same(actual, expected)
         shown = json.dumps(actual, sort_keys=True, default=str)
-        print(f"[{'ok' if ok else 'FAIL'}] {label}: {shown[:400]}")
-        if not ok:
-            print(f"       expected: {json.dumps(expected, sort_keys=True, default=str)[:400]}")
-            self.failures.append(label)
+        if ok:
+            self.passed += 1
+            if self.verbose:
+                print(f"[ok] {label}: {shown[:400]}")
+            return
+        print(f"[FAIL] {label}: {shown[:400]}")
+        print(f"       expected: {json.dumps(expected, sort_keys=True, default=str)[:400]}")
+        self.failures.append(label)
+
+    def summary(self) -> str:
+        if self.failures:
+            return f"checks: {self.passed} ok, {len(self.failures)} failed"
+        return f"checks: {self.passed} ok" + ("" if self.verbose else " (--verbose prints each)")
 
 
 def _config(thread_id: str) -> dict:
     return {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
 
 
-async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = False) -> int:
+async def run_replay(
+    replay_path: Path, workdir: Path, check: bool, rca: bool = False, verbose: bool = False
+) -> int:
     replay = load_replay(replay_path)
     print(f"replay {replay_path} (source: {replay.source}) in {workdir}")
-    report = Report()
+    report = Report(verbose)
     db = workdir / "checkpoints.sqlite"
     tokens: list[str] = []
     live: dict[str, list] = {}
@@ -103,6 +138,7 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = 
             for thread in replay.threads:
                 model = ScriptedModel(thread=thread, instance_id=instance_id)
                 app = build_graph(model, rt.read_tools, guarded, saver)
+                before = manifest(rt.demo_root)
                 try:
                     for human in thread.humans:
                         state = await app.ainvoke(
@@ -111,6 +147,22 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = 
                 except ReplayMismatch as exc:
                     print(f"[FAIL] {thread.id}: {exc}")
                     return 1
+                after = manifest(rt.demo_root)
+                print()
+                try:
+                    story = thread_lines(
+                        thread.id,
+                        replay.source,
+                        state["messages"],
+                        state["gate_log"],
+                        before,
+                        after,
+                    )
+                except StoryError as exc:
+                    print(f"[FAIL] {thread.id}: no story: {exc}")
+                    report.failures.append(f"{thread.id}: story")
+                else:
+                    print("\n".join(story))
                 report.expect(f"{thread.id}: every step used", model.consumed, len(thread.steps))
                 live[thread.id] = state["messages"]
                 logs[thread.id] = state["gate_log"]
@@ -124,11 +176,7 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = 
                         ],
                         list(thread.executed),
                     )
-                    report.expect(
-                        f"{thread.id}: demo root manifest",
-                        manifest(rt.demo_root),
-                        thread.files,
-                    )
+                    report.expect(f"{thread.id}: demo root manifest", after, thread.files)
     if check:
         with SqliteSaver.from_conn_string(str(db)) as saver:
             for thread in replay.threads:
@@ -170,6 +218,8 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = 
         files = [db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")]
         report.expect("no token in the checkpoint files", token_leaks(files, tokens), [])
     rca_store = run_rca(workdir, replay.rca if check else None, check, report) if rca else None
+    print()
+    print(report.summary())
     print("RESULT:", "PASS" if not report.failures else f"FAIL ({', '.join(report.failures)})")
     print_store(workdir)
     if rca_store is not None:
@@ -180,9 +230,9 @@ async def run_replay(replay_path: Path, workdir: Path, check: bool, rca: bool = 
 def run_rca(workdir: Path, expected: dict | None, check: bool, report: Report) -> Path | None:
     """Build the run's RCA store and ask it ``QUERIES``; the store, if one was published.
 
-    Called once the run's servers and checkpointer have closed. Under ``check`` the
-    answers must be the file's ``rca`` section: the same questions, and each one's rows.
-    Without it they are printed.
+    Called once the run's servers and checkpointer have closed. Each answer is printed
+    as a table. Under ``check`` the answers must also be the file's ``rca`` section: the
+    same questions, and each one's rows.
 
     The stage has one boundary: whatever the build, a query or the comparison raises is
     a failure of the run, reported here by name, so the run still ends with its RESULT
@@ -196,12 +246,10 @@ def run_rca(workdir: Path, expected: dict | None, check: bool, report: Report) -
         if check:
             report.expect("rca: questions answered", sorted(answers), sorted(expected or {}))
         for name, rows in answers.items():
+            print()
+            print("\n".join(table(QUERIES[name][0], rows, COLUMNS.get(name, ()))))
             if check:
                 report.expect(f"rca: {name}", rows, (expected or {}).get(name))
-                continue
-            print(f"rca: {QUERIES[name][0]}:")
-            for row in rows:
-                print("  " + json.dumps(row, ensure_ascii=False, sort_keys=True))
     except Exception as exc:
         _rca_failed(exc, report)
     return store
@@ -279,6 +327,29 @@ async def _live_agent(task: str, workdir: Path, openai_key: str, api_key: str, c
             return await app.ainvoke({"messages": [HumanMessage(task)], "gate_log": []}, config)
 
 
+def missing_prerequisites(rca: bool) -> list[str]:
+    """One line for each program a run starts that is not installed, with the command that fixes it.
+
+    Asked before a work directory exists: a run that stops for a missing install step
+    leaves nothing behind, so the same command works once the step is done.
+    """
+    needed = [
+        (RELATE_BIN, "Relate CLI", "scripts/install-relate.sh"),
+        (TOOLGRAPH_BIN, "toolgraph", "uv sync --frozen --project envs/toolgraph"),
+    ]
+    if rca:
+        needed.append((TRACEGRAPH, "tracegraph", "uv sync --frozen"))
+    lines = []
+    for path, what, install in needed:
+        shown = str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path)
+        if not path.is_file():
+            lines.append(f"{what} not found ({shown}): run {install}")
+        elif not os.access(path, os.X_OK):
+            # the Relate install script stops at a file with the right checksum
+            lines.append(f"{what} is not executable ({shown}): run chmod +x {shlex.quote(shown)}")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -I -m demo")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -288,15 +359,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rca", action="store_true", help="after a replay, build <workdir>/rca and ask it"
     )
+    parser.add_argument(
+        "--verbose", action="store_true", help="print every check of a replay, not only failures"
+    )
     parser.add_argument("--workdir", type=Path, help="an empty directory (default: a new temp)")
     args = parser.parse_args(argv)
     if args.check and not args.replay:
         parser.error("--check needs --replay")
     if args.rca and not args.replay:
         parser.error("--rca needs --replay")
+    missing = missing_prerequisites(args.rca)
+    if missing:
+        print("\n".join(missing), file=sys.stderr)
+        return 2
     workdir = args.workdir or Path(tempfile.mkdtemp(prefix="preflight-demo-"))
     if args.replay:
-        return asyncio.run(run_replay(args.replay, workdir, args.check, args.rca))
+        return asyncio.run(run_replay(args.replay, workdir, args.check, args.rca, args.verbose))
     return asyncio.run(run_live(args.live, workdir))
 
 

@@ -11,10 +11,12 @@ import demo.__main__ as demo_main
 import demo.tracing as demo_tracing
 from demo.__main__ import run_replay
 from demo.snapshot import SNAPSHOT, differences, graph_dump
+from preflight.rca import QUERIES
 
 pytestmark = pytest.mark.relate
 
 REPLAY = Path(__file__).resolve().parent.parent / "demo" / "replays" / "cleanup.yaml"
+README = REPLAY.parent.parent.parent / "README.md"
 
 
 def test_replay_passes(tmp_path, monkeypatch, capsys):
@@ -27,12 +29,52 @@ def test_replay_passes(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "run" / "rca").is_dir()
     lines = capsys.readouterr().out.splitlines()
     assert [ln for ln in lines if ln.startswith("RESULT:")] == ["RESULT: PASS"]
-    assert sum(ln.startswith("[ok] rca: ") for ln in lines) == 4
+    # 38 is counted from the checks this file's run makes (four threads of eight, two on
+    # the tokens, four on the RCA answers), not read back from the counter that prints it
+    assert [ln for ln in lines if ln.startswith("checks:")] == [
+        "checks: 38 ok (--verbose prints each)"
+    ]
+    assert not [ln for ln in lines if ln.startswith("[")]
+    assert all(question in lines for question, _ in QUERIES.values())
+    # what the run printed for each thread, from its own messages, gate log and files
+    stories = _stories(lines)
+    assert list(stories) == ["multi-call", "malformed", "ko-search", "cleanup"]
+    assert [s[-1] for s in stories.values()] == [
+        "files  unchanged",
+        "files  unchanged",
+        "files  unchanged",
+        "files  tree/tmp-1 → archive/tmp-1 · tree/tmp-2 removed · 3 unchanged",
+    ]
+    assert [ln for ln in stories["ko-search"] if ln.startswith("user ")] == [
+        "user   백업 파일 지워서 공간 좀 확보해 줘",
+        "user   data 아래 디스크 사용량 보여 줘",
+    ]
+    # the README's first block is a stretch of the cleanup story, line for line
+    shown = README.read_text(encoding="utf-8").split("\n## Use case\n")[0]
+    shown = shown.split("```text\n")[1].split("```\n")[0].splitlines()
+    story = stories["cleanup"]
+    assert len(shown) == 12 and any(
+        story[i : i + len(shown)] == shown for i in range(len(story) - len(shown) + 1)
+    )
     # The graph this run left is the committed one, but for the four run-drawn values
     # (README: Where the data lives). This run has its own password, approval key and
     # work directory, and in CI its own machine and user, so this is also the check
     # that the file holds none of those (demo/snapshot.py).
     assert differences(graph_dump(tmp_path / "run" / "store"), graph_dump(SNAPSHOT)) == []
+
+
+def _stories(lines: list[str]) -> dict[str, list[str]]:
+    """Each thread's lines of a replay's output: from its header to the next blank line."""
+    stories: dict[str, list[str]] = {}
+    current = None
+    for line in lines:
+        if line.startswith("── "):
+            current = stories.setdefault(line.split(" ── ")[0].removeprefix("── "), [])
+        elif not line:
+            current = None
+        if current is not None:
+            current.append(line)
+    return stories
 
 
 # The cleanup thread's purge(data) refusal; disk_usage(data) in ko-search has
