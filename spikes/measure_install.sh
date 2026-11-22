@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Measure a judge's first run on this machine: install into a copy of the
 # working tree with an empty uv cache, then the offline replay with the network
-# cut (macOS: sandbox-exec denying outbound connections except to loopback;
-# Linux: unshare --net with only loopback up, sudo).
+# cut (macOS: sandbox-exec denying outbound connections except to loopback and
+# Unix sockets; Linux: unshare --net with only loopback up, sudo).
 #
 # Prints, path-free: the platform, the venv's Python (uv-managed or system; uv
 # keeps managed interpreters outside the cache, so one already installed is
