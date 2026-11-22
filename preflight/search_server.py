@@ -10,7 +10,8 @@ came back. It reads the graph and nothing else.
 
 Configuration comes only from an allowlisted environment, written by
 ``search_connection``: the OS keys in ``preflight.paths.OS_ENV_KEYS``, the
-embedding mode (``preflight.embeddings.ProviderSpec.env``), the reader's URL
+fixed ``preflight.paths.CHILD_ENV``, the embedding mode
+(``preflight.embeddings.ProviderSpec.env``), the reader's URL
 and password, and ``OPENAI_API_KEY`` in live mode only. The indexing step and
 this server build their providers from the same spec, so their provider ids
 match; if they do not, every search returns no row and says so.

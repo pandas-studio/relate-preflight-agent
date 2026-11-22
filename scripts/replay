@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Replay the demo offline and verify it: a fresh Relate store and servers, the
 # pipeline, toolgraph, the fixture server and the gate all run for real; only
-# the model turns come from the file. No API key is read, and nothing is traced.
+# the model turns come from the file. No API key is read, nothing is traced in
+# Langfuse, and Relate runs with DO_NOT_TRACK=1, the CLI's opt-out from its
+# usage metrics (preflight/paths.py CHILD_ENV).
 # The run then builds its root-cause-analysis store, <workdir>/rca, and checks
 # what that store answers against the file as well (preflight/rca.py).
 #   scripts/replay [--workdir DIR] [--verbose] [replay-file]

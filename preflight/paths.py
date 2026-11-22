@@ -40,6 +40,13 @@ OS_ENV_KEYS = (
     "USERPROFILE",
 )
 
+# Set in every child environment os_env builds, over any inherited value. The
+# Relate CLI collects usage metrics by default, and DO_NOT_TRACK=1 is its
+# opt-out. Measured on the pinned binary, macOS arm64 (spikes/probe_telemetry.py,
+# spikes/results/relate-telemetry.txt): a query with it added no telemetry file,
+# also over a persisted `relate telemetry on` and with RELATE_TELEMETRY=on.
+CHILD_ENV = {"DO_NOT_TRACK": "1"}
+
 
 def bolt_uri(port: int) -> str:
     return f"bolt://{HOST}:{port}"
@@ -50,6 +57,6 @@ def mcp_url(port: int) -> str:
 
 
 def os_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """The allowlisted OS keys from ``base`` (default: this process's env)."""
+    """The allowlisted OS keys from ``base`` (default: this process's env), plus ``CHILD_ENV``."""
     source = os.environ if base is None else base
-    return {k: source[k] for k in OS_ENV_KEYS if k in source}
+    return {k: source[k] for k in OS_ENV_KEYS if k in source} | CHILD_ENV
