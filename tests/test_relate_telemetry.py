@@ -10,8 +10,12 @@ each child environment it builds, and ``scripts/relate`` passes it to the binary
 The real-binary cases each use their own empty HOME and an environment of
 ``PATH``, ``LANG`` and that HOME only, so a developer's own opt-out cannot make
 them pass. If the opt-out regressed they would let the CLI try to deliver, so
-CI runs this file on its own inside a network namespace (.github/workflows/ci.yml)
-and the plain pytest step deselects it.
+these three run only when ``PREFLIGHT_TELEMETRY_TESTS=offline`` is set. The flag
+does not cut the network itself: whoever sets it runs the file without network.
+CI does so inside a network namespace (.github/workflows/ci.yml), where its
+general pytest step deselects this file; on macOS, run it under the
+``sandbox-exec`` profile of spikes/measure_install.sh. Without the flag the
+three skip, and a local ``pytest`` still runs the two ``os_env`` cases.
 """
 
 from __future__ import annotations
@@ -29,6 +33,10 @@ STORE = REPO / "demo" / "store.rl"
 COUNT = "MATCH (n) RETURN count(n) AS n"
 QUERY = ["query", "--database", str(STORE), "--read-only", "--jsonl", COUNT]
 WRAPPER = REPO / "scripts" / "relate"
+OFFLINE = pytest.mark.skipif(
+    os.environ.get("PREFLIGHT_TELEMETRY_TESTS") != "offline",
+    reason="runs Relate: only with PREFLIGHT_TELEMETRY_TESTS=offline, without network",
+)
 
 
 def test_os_env_carries_the_opt_out():
@@ -58,17 +66,20 @@ def _run(argv: list[str], env: dict[str, str], home: Path) -> list[str]:
 
 
 @pytest.mark.relate
+@OFFLINE
 def test_a_child_started_with_os_env_spools_nothing(tmp_path):
     env = os_env(_bare_env(tmp_path))
     assert _run([str(RELATE_BIN), *QUERY], env, tmp_path) == []
 
 
 @pytest.mark.relate
+@OFFLINE
 def test_the_wrapper_spools_nothing(tmp_path):
     assert _run([str(WRAPPER), *QUERY], _bare_env(tmp_path), tmp_path) == []
 
 
 @pytest.mark.relate
+@OFFLINE
 def test_the_wrapper_overrides_the_callers_settings(tmp_path):
     env = _bare_env(tmp_path) | {"DO_NOT_TRACK": "0", "RELATE_TELEMETRY": "on"}
     assert _run([str(WRAPPER), *QUERY], env, tmp_path) == []
