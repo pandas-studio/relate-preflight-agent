@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from preflight.paths import OS_ENV_KEYS, TOOLGRAPH_VENV
+from preflight.paths import CHILD_ENV, OS_ENV_KEYS, TOOLGRAPH_VENV
 from preflight.relate_server import relate_writer
 from preflight.toolgraph_env import toolgraph_argv, toolgraph_env, toolgraph_stdio_connection
 
@@ -55,14 +55,15 @@ def poisoned_cwd(tmp_path: Path) -> Path:
 def test_env_is_the_allowlist_plus_our_values(password):
     base = {"PATH": "/bin", "HOME": "/home/x", "SHELL": "/bin/zsh", **POISON}
     env = toolgraph_env(bolt_port=12345, password=password, base_env=base)
-    assert set(env) == {"PATH", "HOME"} | OURS
+    assert set(env) == {"PATH", "HOME"} | set(CHILD_ENV) | OURS
     assert env["PATH"] == "/bin" and env["HOME"] == "/home/x"
     assert env["TOOLGRAPH_BACKEND"] == "neo4j"
     assert env["NEO4J_URI"] == "bolt://127.0.0.1:12345"
     assert env["NEO4J_USER"] == "neo4j"
     assert env["NEO4J_PASSWORD"] == password
     assert env["PYTHON_DOTENV_DISABLED"] == "1"
-    assert set(OS_ENV_KEYS) >= set(env) - OURS
+    assert {k: env[k] for k in CHILD_ENV} == CHILD_ENV
+    assert set(OS_ENV_KEYS) | set(CHILD_ENV) >= set(env) - OURS
 
 
 @pytest.mark.relate

@@ -8,10 +8,13 @@ their own Relate store and servers, the pipeline, toolgraph, the fixture
 server and the gate (``demo/runtime.py``). ``--replay`` replaces only the
 model, with the file's AIMessages; ``--check`` then verifies the run
 (``demo/replay.py``) and exits 1 on any mismatch; its embeddings come from
-the committed fixture (``fixtures/embeddings.json``) and nothing connects
-outside loopback. ``--live`` uses Claude through ``ChatAnthropic`` and OpenAI
-embeddings for the search index and ``search_tools``, and needs
-``ANTHROPIC_API_KEY`` and ``OPENAI_API_KEY`` in the repository's ``.env``; with
+the committed fixture (``fixtures/embeddings.json``), and it needs nothing
+outside loopback (CI runs it under ``unshare --net``). The Relate processes
+it starts get ``DO_NOT_TRACK=1`` (``preflight.paths.CHILD_ENV``), the CLI's
+opt-out from its usage metrics. ``--live`` uses Claude through
+``ChatAnthropic`` and OpenAI embeddings for the search index and
+``search_tools``, and needs ``ANTHROPIC_API_KEY`` and ``OPENAI_API_KEY`` in the
+repository's ``.env``; with
 the three ``LANGFUSE_*`` values there too it is traced in Langfuse
 (``demo/tracing.py``). A replay is never traced.
 

@@ -41,7 +41,7 @@ from demo.tracing import (
     traced_config,
 )
 from preflight.apikey import is_https_url
-from preflight.paths import OS_ENV_KEYS, REPO
+from preflight.paths import CHILD_ENV, OS_ENV_KEYS, REPO
 from preflight.toolgraph_env import toolgraph_env
 from tests.test_replay_unit import ALLOW, FakeGate, FakeSession
 
@@ -542,4 +542,5 @@ def test_langfuse_values_never_reach_a_child_process(monkeypatch, tmp_path):
         monkeypatch.setenv(k, v)
     env = toolgraph_env(bolt_port=1, password="pw", config_path=tmp_path / "toolgraph.json")
     assert not [k for k in env if k.startswith("LANGFUSE")]
-    assert set(OS_ENV_KEYS) >= {k for k in env if not k.startswith(("TOOLGRAPH", "NEO4J", "PY"))}
+    rest = {k for k in env if not k.startswith(("TOOLGRAPH", "NEO4J", "PY"))}
+    assert set(OS_ENV_KEYS) | set(CHILD_ENV) >= rest
