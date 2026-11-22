@@ -22,8 +22,14 @@ _spec.loader.exec_module(run)
 
 
 def git(cwd: Path, *args: str) -> str:
+    # without the caller's repository-local git variables (pytest run from a git hook
+    # would otherwise point these fixture commands at the caller's repository)
     return subprocess.run(
-        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+        ["git", "-C", str(cwd), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=run.git_env(),
     ).stdout.strip()
 
 
@@ -74,6 +80,7 @@ def fetch(upstream: Path, work: Path) -> Path:
     subprocess.run(
         ["git", "clone", "-q", "--depth", "1", "--branch", run.TAG, upstream.as_uri(), str(src)],
         check=True,
+        env=run.git_env(),
     )
     assert git(src, "rev-parse", "--is-shallow-repository") == "true"
     (src / "tests" / "conftest.py").write_text("# pinned\n# patched by the stub\n")
@@ -230,6 +237,48 @@ def test_a_work_path_that_is_a_file_is_left_alone(tmp_path, upstream, recorded, 
         run.main()
     assert work.read_text() == "a file\n"
     assert recorded == []
+
+
+STUB = """\
+diff --git a/tests/conftest.py b/tests/conftest.py
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -1 +1,2 @@
+ # pinned
++# stub
+"""
+
+
+def test_a_callers_git_repository_variables_reach_neither_repository(
+    tmp_path, upstream, monkeypatch
+):
+    # a decoy repository with the same tests/conftest.py, which inherited GIT_DIR,
+    # GIT_WORK_TREE and GIT_INDEX_FILE point at, as inside a git hook
+    fetched = fetch(upstream, tmp_path / "fetch")
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    git(decoy, "init", "-q")
+    git(decoy, "config", "user.email", "t@example.invalid")
+    git(decoy, "config", "user.name", "t")
+    git(decoy, "config", "commit.gpgSign", "false")
+    (decoy / "tests").mkdir()
+    (decoy / "tests" / "conftest.py").write_text("# pinned\n")
+    git(decoy, "add", "-A")
+    git(decoy, "commit", "-q", "-m", "decoy")
+    # a real `git apply` of a small stub (only uv is recorded instead of run)
+    (tmp_path / "repo" / "conformance").mkdir(parents=True)
+    (tmp_path / "repo" / "conformance" / "bolt-stub.patch").write_text(STUB)
+    monkeypatch.setattr(run, "REPO", tmp_path / "repo")
+    real = run.sh
+    monkeypatch.setattr(run, "sh", lambda argv, **kw: None if argv[0] == "uv" else real(argv, **kw))
+    before = snapshot(decoy)
+    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(decoy))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(decoy / ".git" / "index"))
+    src = run.checkout(tmp_path / "work", source=fetched.as_uri())
+    assert snapshot(decoy) == before
+    assert git(src, "rev-parse", "HEAD") == run.COMMIT
+    assert (src / "tests" / "conftest.py").read_text() == "# pinned\n# stub\n"
 
 
 def test_a_source_whose_tag_is_another_commit_is_refused(tmp_path, upstream, recorded, monkeypatch):
