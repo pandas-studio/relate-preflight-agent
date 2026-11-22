@@ -7,13 +7,29 @@ start a writer with the tests' fixed credential (neo4j:testpass) on a fresh
 store, run ``pytest -m neo4j`` with a JUnit report, and compare the failures
 with conformance/expected-failures.txt by test id.
 
-Every run clones and verifies a fresh checkout; there is no reuse path.
+Every run clones and verifies a fresh checkout; there is no reuse path. Without the
+network, clone from a local repository holding the tag instead (``--source``, a
+``file://`` URL, passed to git as given; ``file://`` is also what makes ``--depth 1``
+apply to a local clone): CI first runs ``--fetch-only`` (clone, check, patch and
+``uv sync``, which also fills the uv cache, then stop before any Relate process), then
+the suite in a network namespace with ``--source file://<fetch-dir>/toolgraph``, which
+clones afresh from that fetch (its committed objects only, so the fetch's working tree
+is not carried over) and syncs from the cache (``UV_OFFLINE=1``).
 
 Usage: .venv/bin/python conformance/run.py <work-dir> [--max-traversal-depth N]
-       (omit the flag for the server default, 500)
-Exit 0 only if pytest exits 1, the fresh report has EXPECTED_PASSED passes,
-no errors and no skips, and its failures are exactly the expected test ids,
-each with a message starting with the expected text.
+       [--source file://...]   (omit the depth for the server default, 500)
+       .venv/bin/python conformance/run.py <work-dir> --fetch-only
+A suite run exits 0 only if pytest exits 1, the fresh report has EXPECTED_PASSED
+passes, no errors and no skips, and its failures are exactly the expected test ids,
+each with a message starting with the expected text. ``--fetch-only`` exits 0 once
+the checkout is cloned, checked, patched and synced; it runs no tests. Without
+``--source`` the run uses ``<work-dir>`` itself and replaces an earlier checkout
+there, and a suite run (not ``--fetch-only``) also its report. With ``--source`` (a
+``file://`` URL with no user information, query or fragment; the GitHub URL passed
+explicitly is refused, leave the flag out for it) it makes a new directory inside
+``<work-dir>`` (``run-*``, printed) for its checkout, store and report, so nothing
+that was in ``<work-dir>`` is removed or overwritten; ``uv sync`` still uses the
+shared uv cache.
 """
 
 from __future__ import annotations
@@ -24,6 +40,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -52,9 +69,11 @@ def expected_failures() -> dict[str, str]:
     return out
 
 
-def checkout(work: Path) -> Path:
+def checkout(work: Path, source: str = TOOLGRAPH_REPO) -> Path:
     src = work / "toolgraph"
-    if src.exists():
+    # Only the default source replaces an earlier checkout; any other source may live
+    # in it, and main() gives such a run a new directory (git refuses a non-empty one).
+    if source == TOOLGRAPH_REPO and src.exists():
         shutil.rmtree(src)
     sh(
         [
@@ -67,7 +86,8 @@ def checkout(work: Path) -> Path:
             "1",
             "--branch",
             TAG,
-            TOOLGRAPH_REPO,
+            "--",
+            source,
             str(src),
         ]
     )
@@ -151,10 +171,44 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path)
     parser.add_argument("--max-traversal-depth", type=int, default=None)
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="a file:// URL to clone the tag from instead of GitHub, such as "
+        "file://<fetch-dir>/toolgraph, a --fetch-only run's checkout (no network); "
+        "with it the run works in a new run-* directory inside <work>",
+    )
+    parser.add_argument(
+        "--fetch-only",
+        action="store_true",
+        help="clone, check, patch and uv sync, then stop before any Relate process",
+    )
     args = parser.parse_args()
+    if args.fetch_only and args.max_traversal_depth is not None:
+        parser.error("--fetch-only starts no writer; --max-traversal-depth has no effect")
+    if args.source is not None:
+        # Plain string tests, so that no parser can fail and repeat a credential in its
+        # error: what is left is file://<authority without user information>/<path>,
+        # with no query or fragment (the clone line prints the source). The message
+        # does not repeat the value.
+        authority = args.source.removeprefix("file://").split("/", 1)[0]
+        if (
+            not args.source.startswith("file://")
+            or "@" in authority
+            or "?" in args.source
+            or "#" in args.source
+        ):
+            parser.error("--source takes a file:// URL with no user information, query or fragment")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    src = checkout(work)
+    if args.source is not None:
+        # a new, uniquely named directory for the run's checkout, store and report
+        work = Path(tempfile.mkdtemp(prefix="run-", dir=work))
+        print(f"work directory: {work}", flush=True)
+    src = checkout(work, args.source or TOOLGRAPH_REPO)
+    if args.fetch_only:
+        print(f"fetched: {src}")
+        return
 
     store = work / f"store-{os.getpid()}"
     port = free_port()
