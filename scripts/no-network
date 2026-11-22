@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Run a command in a new network namespace with only loopback up (Linux; needs
+# sudo, as on a GitHub runner). CI runs every step that starts Relate this way
+# (the install-measure job's replay excepted: spikes/measure_install.sh has its
+# own unshare), so a regressed usage-metrics opt-out cannot deliver anything.
+#
+#   scripts/no-network <command> [args...]
+#   scripts/no-network env NAME=value ... <command> [args...]   (extra variables)
+#
+# The command runs as the calling user, in the calling directory, with only the
+# caller's HOME and PATH and LANG=C.UTF-8 (no API keys, no runner variables; the
+# bash of the second stage adds its own PWD, SHLVL and _). Before it
+# starts, this script checks from inside the namespace, and prints, that the
+# namespace is not the caller's, that `ip -o link show` lists `lo` alone and up,
+# and that 1.1.1.1:443 cannot be reached (a smoke test; the first two are the
+# proof). If any check fails, the command does not run and the exit status is 1.
+# Otherwise the command's own exit status is returned.
+set -euo pipefail
+
+fail() {
+  echo "no-network: $*" >&2
+  exit 1
+}
+
+if [ "${1:-}" = "--inside" ]; then
+  # Second stage, internal: the first stage below runs it inside the namespace,
+  # already as the calling user. Called directly it only checks; it never makes
+  # a namespace, and it refuses unless the link check sees lo alone.
+  outer="$2"
+  shift 2
+  inner="$(readlink /proc/self/ns/net)" || fail "cannot read this process's network namespace"
+  echo "no-network: net namespace $inner (caller's: $outer)"
+  [ "$inner" != "$outer" ] || fail "still in the caller's network namespace"
+  links="$(ip -o link show)" || fail "ip -o link show failed"
+  [ "$(printf '%s\n' "$links" | wc -l)" -eq 1 ] || fail "more than one link: $links"
+  name_flags="$(printf '%s\n' "$links" | sed -n 's/^[0-9]*: \([^:@]*\)[^<]*<\([^>]*\)>.*/\1 \2/p')"
+  echo "no-network: links: $name_flags"
+  [ "${name_flags%% *}" = lo ] || fail "the one link is not lo: $links"
+  case ",${name_flags#* }," in
+    *,UP,*) ;;
+    *) fail "lo is not up: $links" ;;
+  esac
+  # bash's /dev/tcp: 1 is a failed connect, 124 the timeout; anything else
+  # (timeout or bash missing, killed) means the probe itself did not run.
+  rc=0
+  timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null || rc=$?
+  case "$rc" in
+    0) fail "1.1.1.1:443 is reachable" ;;
+    1) echo "no-network: 1.1.1.1:443 unreachable (connect failed)" ;;
+    124) echo "no-network: 1.1.1.1:443 unreachable (timed out after 5 s)" ;;
+    *) fail "the 1.1.1.1:443 probe did not run (exit $rc)" ;;
+  esac
+  exec "$@"
+fi
+
+[ "$#" -gt 0 ] || { echo "usage: scripts/no-network <command> [args...]" >&2; exit 2; }
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+outer="$(readlink /proc/self/ns/net)" || fail "cannot read the caller's network namespace"
+# As root in the new namespace: bring lo up, then drop to the caller's uid and
+# gid with a scrubbed environment and run the second stage. `sh` is $0; the
+# four values after it are shifted off before the second stage's arguments.
+exec sudo unshare --net -- sh -ec 'ip link set lo up
+  uid=$1 gid=$2 home=$3 path=$4
+  shift 4
+  exec setpriv --reuid="$uid" --regid="$gid" --clear-groups \
+    env -i HOME="$home" PATH="$path" LANG=C.UTF-8 "$@"' \
+  sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$self" --inside "$outer" "$@"

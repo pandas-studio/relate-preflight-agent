@@ -31,19 +31,37 @@ jobs:
         run: |
           .venv/bin/ruff check preflight fixtures demo tests spikes conformance
           .venv/bin/ruff format --check preflight fixtures demo tests spikes conformance
-      - name: Tests
-        run: .venv/bin/python -m pytest -q --deselect tests/test_relate_telemetry.py
-      # Run on their own without network: if the opt-out regressed, the CLI would
-      # try to deliver. The report must show all six ran (a missing binary
-      # would skip the relate-marked ones and still pass).
+      # Every step from here on that starts Relate runs through scripts/no-network:
+      # a network namespace with only loopback up, entered as root and then
+      # dropped back to the runner user with only HOME, PATH and LANG passed on (no API
+      # keys). It prints, from inside, that the namespace is new and lo is its only
+      # link, before the command starts. If the usage-metrics opt-out regressed,
+      # the CLI could not deliver.
+      - name: no-network wrapper contract
+        run: |
+          # arguments with spaces and a relative path arrive intact (cwd is kept)
+          scripts/no-network sh -c 'test "$1" = "a b" && test -f "$2"' sh "a b" scripts/no-network
+          # the command's own exit status comes back, unchanged
+          rc=0; scripts/no-network sh -c 'exit 42' || rc=$?
+          test "$rc" -eq 42 || { echo "exit status $rc, expected 42"; exit 1; }
+          # the second stage refuses to run in the caller's namespace, for that reason
+          rc=0; out="$(scripts/no-network --inside "$(readlink /proc/self/ns/net)" true 2>&1)" || rc=$?
+          test "$rc" -eq 1 || { echo "exit status $rc, expected 1: $out"; exit 1; }
+          case "$out" in
+            *"still in the caller's network namespace"*) ;;
+            *) echo "refused for another reason: $out"; exit 1 ;;
+          esac
+      # -rs prints each skip with its reason (main's last run of this step: 845
+      # passed, none skipped, with the network open).
+      - name: Tests (no network but loopback)
+        run: scripts/no-network .venv/bin/python -m pytest -q -rs --deselect tests/test_relate_telemetry.py
+      # The report must show all six ran (a missing binary would skip the
+      # relate-marked ones and still pass).
       - name: Usage-metrics opt-out tests (no network but loopback)
         run: |
-          sudo unshare --net -- sh -ec 'ip link set lo up
-            exec setpriv --reuid="$1" --regid="$2" --clear-groups \
-              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 PREFLIGHT_TELEMETRY_TESTS=offline \
-                "$5" -m pytest -q -p no:cacheprovider \
-                tests/test_relate_telemetry.py --junitxml="$6"' \
-            sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/.venv/bin/python" "$RUNNER_TEMP/telemetry.xml"
+          scripts/no-network env PREFLIGHT_TELEMETRY_TESTS=offline \
+            .venv/bin/python -m pytest -q -p no:cacheprovider \
+            tests/test_relate_telemetry.py --junitxml="$RUNNER_TEMP/telemetry.xml"
           .venv/bin/python -I - "$RUNNER_TEMP/telemetry.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
@@ -53,27 +71,21 @@ jobs:
           print(counts)
           sys.exit(counts != {"tests": 6, "failures": 0, "errors": 0, "skipped": 0})
           PY
-      # A network namespace with only loopback up, entered as root and then
-      # dropped back to the runner user with a minimal environment (no API keys).
       - name: Offline replay (no network but loopback)
         run: |
-          sudo unshare --net -- sh -ec 'ip link set lo up
-            exec setpriv --reuid="$1" --regid="$2" --clear-groups \
-              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 "$5" "$6"' \
-            sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" \
-            "$PWD/scripts/offline-replay" "$RUNNER_TEMP/replay"
+          scripts/no-network scripts/offline-replay "$RUNNER_TEMP/replay"
           # scripts/replay itself asked for the RCA stage: its store is there
           test -d "$RUNNER_TEMP/replay/rca"
-      - name: Interop probe (adapters against Relate MCP and toolgraph serve)
-        run: .venv/bin/python -I spikes/probe_interop.py "$RUNNER_TEMP/interop"
-      - name: LangGraph checkpoint probe
-        run: .venv/bin/python -I spikes/probe_langgraph.py "$RUNNER_TEMP/langgraph"
-      - name: Re-measure probe
-        run: .venv/bin/python -I spikes/probe_remeasure.py "$RUNNER_TEMP/remeasure"
-      - name: Containment probe (spike f)
-        run: .venv/bin/python -I spikes/probe_containment.py "$RUNNER_TEMP/containment"
-      - name: Search index probe (spike g)
-        run: .venv/bin/python -I spikes/probe_search.py "$RUNNER_TEMP/search"
+      - name: Interop probe (adapters against Relate MCP and toolgraph serve; no network)
+        run: scripts/no-network .venv/bin/python -I spikes/probe_interop.py "$RUNNER_TEMP/interop"
+      - name: LangGraph checkpoint probe (no network)
+        run: scripts/no-network .venv/bin/python -I spikes/probe_langgraph.py "$RUNNER_TEMP/langgraph"
+      - name: Re-measure probe (no network)
+        run: scripts/no-network .venv/bin/python -I spikes/probe_remeasure.py "$RUNNER_TEMP/remeasure"
+      - name: Containment probe (spike f; no network)
+        run: scripts/no-network .venv/bin/python -I spikes/probe_containment.py "$RUNNER_TEMP/containment"
+      - name: Search index probe (spike g; no network)
+        run: scripts/no-network .venv/bin/python -I spikes/probe_search.py "$RUNNER_TEMP/search"
       # The Relate CLI spools usage metrics under ~/.config/relate unless told not
       # to; the repo's launchers (os_env in preflight/paths.py, scripts/relate)
       # pass DO_NOT_TRACK=1. This sees files still there at the end of the job.
@@ -114,8 +126,17 @@ jobs:
         run: |
           uv sync --frozen
           scripts/install-relate.sh
-      - name: Toolgraph v0.4.1 Neo4j-path suite against a Relate writer (N=32)
-        run: scripts/conformance.sh "$RUNNER_TEMP/conformance" --max-traversal-depth 32
+      # The clone and uv sync need the network; the suite, which starts Relate, does
+      # not: it clones again from the fetch and syncs from the uv cache the fetch
+      # filled (conformance/run.py --source, UV_OFFLINE=1).
+      - name: Fetch toolgraph v0.4.1 (clone, commit check, Bolt stub, uv sync)
+        run: scripts/conformance.sh "$RUNNER_TEMP/fetch" --fetch-only
+      - name: Toolgraph v0.4.1 Neo4j-path suite against a Relate writer (N=32; no network)
+        run: |
+          scripts/no-network env UV_OFFLINE=1 UV_CACHE_DIR="$UV_CACHE_DIR" \
+            UV_PYTHON_INSTALL_DIR="$UV_PYTHON_INSTALL_DIR" \
+            scripts/conformance.sh "$RUNNER_TEMP/conformance" \
+            --source "file://$RUNNER_TEMP/fetch/toolgraph" --max-traversal-depth 32
       # The Relate CLI spools usage metrics under ~/.config/relate unless told not
       # to; the repo's launchers (os_env in preflight/paths.py, scripts/relate)
       # pass DO_NOT_TRACK=1. This sees files still there at the end of the job.

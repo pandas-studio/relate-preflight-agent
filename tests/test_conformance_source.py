@@ -1,0 +1,283 @@
+"""Where conformance/run.py clones toolgraph from, and its online-only fetch step.
+
+CI fetches once with the network (``--fetch-only``), then runs the suite without it,
+cloning afresh from that local fetch (``--source``). These tests use a local git
+repository standing in for toolgraph; ``git apply`` of the Bolt stub and ``uv sync``
+are recorded instead of run, and no Relate process starts.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    "conformance_run", Path(__file__).resolve().parent.parent / "conformance" / "run.py"
+)
+run = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(run)
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def upstream(tmp_path, monkeypatch) -> Path:
+    """A repository with the pinned tag, where COMMIT is its tagged commit.
+
+    The tagged commit has a parent, so a ``--depth 1`` clone of it is shallow.
+    """
+    repo = tmp_path / "upstream"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    # the caller's git config may sign commits and tags; nothing here can sign
+    git(repo, "config", "commit.gpgSign", "false")
+    git(repo, "config", "tag.gpgSign", "false")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "conftest.py").write_text("# earlier\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "earlier")
+    (repo / "tests" / "conftest.py").write_text("# pinned\n")
+    git(repo, "commit", "-q", "-am", "pinned")
+    git(repo, "tag", run.TAG)
+    monkeypatch.setattr(run, "COMMIT", git(repo, "rev-parse", "HEAD"))
+    return repo
+
+
+@pytest.fixture
+def recorded(monkeypatch) -> list[list[str]]:
+    """Run git for real, except ``git apply``; record ``uv`` instead of running it."""
+    calls: list[list[str]] = []
+    real = run.sh
+
+    def sh(argv, **kw):
+        calls.append(argv)
+        if argv[0] == "uv" or "apply" in argv:
+            return subprocess.CompletedProcess(argv, 0)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(run, "sh", sh)
+    return calls
+
+
+def fetch(upstream: Path, work: Path) -> Path:
+    """What the online step leaves: a shallow clone of the tag, the stub patch in its tree."""
+    src = work / "toolgraph"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", "--branch", run.TAG, upstream.as_uri(), str(src)],
+        check=True,
+    )
+    assert git(src, "rev-parse", "--is-shallow-repository") == "true"
+    (src / "tests" / "conftest.py").write_text("# pinned\n# patched by the stub\n")
+    (src / "stray.txt").write_text("left over\n")
+    return src
+
+
+def test_a_clone_from_a_local_fetch_is_fresh_and_pinned(tmp_path, upstream, recorded):
+    fetched = fetch(upstream, tmp_path / "fetch")
+    src = run.checkout(tmp_path / "work", source=fetched.as_uri())
+    assert src == tmp_path / "work" / "toolgraph"
+    assert git(src, "rev-parse", "HEAD") == run.COMMIT
+    # cloned through file://, so --depth 1 applied (a plain local path ignores it)
+    assert git(src, "rev-parse", "--is-shallow-repository") == "true"
+    # committed content only: the fetch's working-tree edit and stray file stay behind
+    assert (src / "tests" / "conftest.py").read_text() == "# pinned\n"
+    assert not (src / "stray.txt").exists()
+    # the fetch itself is not touched
+    assert (fetched / "stray.txt").read_text() == "left over\n"
+    assert "patched by the stub" in (fetched / "tests" / "conftest.py").read_text()
+    # the stub patch and uv sync are applied to the new clone, not the fetch
+    applies = [a for a in recorded if "apply" in a]
+    syncs = [a for a in recorded if a[0] == "uv"]
+    assert applies == [
+        ["git", "-C", str(src), "apply", str(run.REPO / "conformance" / "bolt-stub.patch")]
+    ]
+    assert syncs == [["uv", "sync", "--frozen", "--quiet", "--project", str(src)]]
+    clones = [a for a in recorded if "clone" in a]
+    assert len(clones) == 1 and clones[0][-3:] == ["--", fetched.as_uri(), str(src)]
+
+
+def test_a_file_url_reaches_git_as_given(tmp_path, monkeypatch):
+    # "file://other-host/x" also spells the relative path "file:/other-host/x"; a
+    # directory of that name under cwd does not change what git is given
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "file:" / "other-host" / "x").mkdir(parents=True)
+    calls = []
+
+    def sh(argv, **kw):
+        calls.append(argv)
+        raise SystemExit("stopped before running git")
+
+    monkeypatch.setattr(run, "sh", sh)
+    with pytest.raises(SystemExit, match="stopped before running git"):
+        run.checkout(tmp_path / "work", source="file://other-host/x")
+    assert calls[0][-3:] == ["--", "file://other-host/x", str(tmp_path / "work" / "toolgraph")]
+
+
+def snapshot(root: Path) -> dict:
+    """Everything under root, symlinks not followed: paths, link flags, file bytes."""
+    return {
+        str(p): (p.is_symlink(), p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+        for p in root.rglob("*")
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://github.com/memtomem/toolgraph",  # the default, given explicitly
+        "https://user:secret@mirror.invalid/toolgraph",
+        "file://user:secret@host/toolgraph",
+        "file://user:secret@host℀/toolgraph",  # urlparse raises, echoing the password
+        "file:///tmp/toolgraph?access_token=secret",
+        "file:///tmp/toolgraph#secret",
+        "rel/dir",
+        "/abs/dir",
+    ],
+)
+def test_a_source_that_is_not_a_plain_file_url_is_refused(tmp_path, monkeypatch, capsys, source):
+    # a used work directory: with the default source given explicitly, the old code
+    # would have replaced its checkout and report
+    work = tmp_path / "w"
+    (work / "toolgraph").mkdir(parents=True)
+    (work / "toolgraph" / "keep.txt").write_text("mine\n")
+    (work / "junit.xml").write_text("<report/>\n")
+    before = snapshot(tmp_path)
+    monkeypatch.setattr("sys.argv", ["run.py", str(work), "--source", source, "--fetch-only"])
+    with pytest.raises(SystemExit) as exc:
+        run.main()
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert "--source takes a file:// URL with no user information, query or fragment" in (
+        captured.err
+    )
+    assert "secret" not in captured.out + captured.err
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "is the source",
+        "holds the source",
+        "links to the source",
+        "holds a report",
+        "is a symlink to a used dir",
+        "is reached through a missing dir and ..",
+        "is a dangling symlink",
+    ],
+)
+def test_with_a_source_the_run_gets_a_new_directory_and_nothing_existing_changes(
+    tmp_path, upstream, recorded, monkeypatch, capsys, where
+):
+    source = fetch(upstream, tmp_path / "f")
+    work = tmp_path / "w"
+    if where == "is the source":
+        work = source  # the fetch's checkout passed as the work directory too
+        (source / "junit.xml").write_text("<report/>\n")
+    elif where == "holds the source":
+        source = fetch(upstream, work / "toolgraph" / "nested")
+    elif where == "links to the source":
+        work.mkdir()
+        (work / "toolgraph").symlink_to(source)
+    elif where == "holds a report":
+        work.mkdir()
+        (work / "junit.xml").write_text("<report/>\n")
+    elif where == "is a symlink to a used dir":
+        (tmp_path / "used").mkdir()
+        (tmp_path / "used" / "junit.xml").write_text("<report/>\n")
+        work.symlink_to(tmp_path / "used")
+    elif where == "is reached through a missing dir and ..":
+        (tmp_path / "used").mkdir()
+        (tmp_path / "used" / "toolgraph").mkdir()
+        (tmp_path / "used" / "toolgraph" / "keep.txt").write_text("mine\n")
+        (tmp_path / "w-link").symlink_to(tmp_path / "used")
+        work = tmp_path / "missing" / ".." / "w-link"
+    else:
+        work.symlink_to(tmp_path / "gone")
+    before = snapshot(tmp_path)
+    monkeypatch.setattr(
+        "sys.argv", ["run.py", str(work), "--source", source.as_uri(), "--fetch-only"]
+    )
+    run.main()
+    after = snapshot(tmp_path)
+    # every entry that was there is still there, unchanged
+    assert {p: after.get(p) for p in before} == before
+    # the run made one new directory and cloned into it
+    printed = [line for line in capsys.readouterr().out.splitlines() if "directory:" in line]
+    run_dir = Path(printed[0].split("work directory: ", 1)[1])
+    assert run_dir.name.startswith("run-") and run_dir.parent == work.resolve()
+    assert str(run_dir) not in before
+    assert git(run_dir / "toolgraph", "rev-parse", "HEAD") == run.COMMIT
+
+
+def test_a_work_path_that_is_a_file_is_left_alone(tmp_path, upstream, recorded, monkeypatch):
+    source = fetch(upstream, tmp_path / "f")
+    work = tmp_path / "w"
+    work.write_text("a file\n")
+    monkeypatch.setattr(
+        "sys.argv", ["run.py", str(work), "--source", source.as_uri(), "--fetch-only"]
+    )
+    with pytest.raises(OSError):
+        run.main()
+    assert work.read_text() == "a file\n"
+    assert recorded == []
+
+
+def test_a_source_whose_tag_is_another_commit_is_refused(tmp_path, upstream, recorded, monkeypatch):
+    monkeypatch.setattr(run, "COMMIT", "0" * 40)
+    with pytest.raises(SystemExit, match="expected 0000000000"):
+        run.checkout(tmp_path / "work", source=upstream.as_uri())
+    assert not [a for a in recorded if a[0] == "uv"]
+
+
+def test_the_default_source_is_the_pinned_repository(monkeypatch, tmp_path):
+    seen = {}
+
+    def checkout(work, source=run.TOOLGRAPH_REPO):
+        seen["source"] = source
+        raise SystemExit("stop")
+
+    monkeypatch.setattr(run, "checkout", checkout)
+    monkeypatch.setattr("sys.argv", ["run.py", str(tmp_path)])
+    with pytest.raises(SystemExit, match="stop"):
+        run.main()
+    assert seen["source"] == "https://github.com/memtomem/toolgraph"
+
+
+def test_fetch_only_stops_before_any_relate_process(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    def checkout(work, source):
+        calls.append((work, source))
+        return work / "toolgraph"
+
+    monkeypatch.setattr(run, "checkout", checkout)
+
+    def no_writer(*a, **kw):
+        raise AssertionError("--fetch-only started a Relate writer")
+
+    monkeypatch.setattr(run, "relate_writer", no_writer)
+    monkeypatch.setattr("sys.argv", ["run.py", str(tmp_path), "--fetch-only"])
+    run.main()
+    # the fetch itself ran (checkout's own behaviour is tested above), then nothing else
+    assert calls == [(tmp_path.resolve(), run.TOOLGRAPH_REPO)]
+    assert f"fetched: {tmp_path.resolve() / 'toolgraph'}" in capsys.readouterr().out
+
+
+def test_fetch_only_refuses_a_writer_option(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "sys.argv", ["run.py", str(tmp_path), "--fetch-only", "--max-traversal-depth", "32"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        run.main()
+    assert exc.value.code == 2
+    assert "--fetch-only starts no writer" in capsys.readouterr().err
