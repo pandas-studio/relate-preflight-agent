@@ -2,6 +2,9 @@
 # Run the Relate CLI this repo pins (v1.1.0, installed by scripts/install-relate.sh
 # into .tools/; nothing is put on PATH). Arguments pass through unchanged:
 #   scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (n) RETURN count(n) AS n"
+# DO_NOT_TRACK=1 is passed over whatever the caller set, the CLI's opt-out from
+# its usage metrics, and RELATE_TELEMETRY is unset; every other variable passes
+# through. What was measured, and where: preflight/paths.py CHILD_ENV.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="$REPO/.tools/relate-1.1.0/relate"
@@ -9,4 +12,4 @@ if [[ ! -x "$BIN" ]]; then
   echo "Relate CLI not found at $BIN; run scripts/install-relate.sh first" >&2
   exit 127
 fi
-exec "$BIN" "$@"
+exec env -u RELATE_TELEMETRY DO_NOT_TRACK=1 "$BIN" "$@"

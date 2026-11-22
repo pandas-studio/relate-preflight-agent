@@ -32,7 +32,26 @@ jobs:
           .venv/bin/ruff check preflight fixtures demo tests spikes conformance
           .venv/bin/ruff format --check preflight fixtures demo tests spikes conformance
       - name: Tests
-        run: .venv/bin/python -m pytest -q
+        run: .venv/bin/python -m pytest -q --deselect tests/test_relate_telemetry.py
+      # Run on their own without network: if the opt-out regressed, the CLI would
+      # try to deliver. The report must show all five ran (a missing binary
+      # would skip the relate-marked ones and still pass).
+      - name: Usage-metrics opt-out tests (no network but loopback)
+        run: |
+          sudo unshare --net -- sh -ec 'ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 "$5" -m pytest -q -p no:cacheprovider \
+                tests/test_relate_telemetry.py --junitxml="$6"' \
+            sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/.venv/bin/python" "$RUNNER_TEMP/telemetry.xml"
+          .venv/bin/python -I - "$RUNNER_TEMP/telemetry.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          suite = ET.parse(sys.argv[1]).getroot().find("testsuite")
+          counts = {k: int(suite.get(k)) for k in ("tests", "failures", "errors", "skipped")}
+          print(counts)
+          sys.exit(counts != {"tests": 5, "failures": 0, "errors": 0, "skipped": 0})
+          PY
       # A network namespace with only loopback up, entered as root and then
       # dropped back to the runner user with a minimal environment (no API keys).
       - name: Offline replay (no network but loopback)
@@ -54,6 +73,12 @@ jobs:
         run: .venv/bin/python -I spikes/probe_containment.py "$RUNNER_TEMP/containment"
       - name: Search index probe (spike g)
         run: .venv/bin/python -I spikes/probe_search.py "$RUNNER_TEMP/search"
+      # The Relate CLI spools usage metrics under ~/.config/relate unless told not
+      # to; the repo's launchers (os_env in preflight/paths.py, scripts/relate)
+      # pass DO_NOT_TRACK=1. This sees files still there at the end of the job.
+      - name: No Relate usage-metrics file left in HOME
+        if: always()
+        run: python3 -I spikes/check_telemetry_left.py
 
   # A judge's first run: install into a copy of the tree with an empty uv cache,
   # then the offline replay in a network namespace; prints install time, bytes
@@ -69,6 +94,12 @@ jobs:
           enable-cache: false
       - name: Empty-cache install and offline replay (measured)
         run: spikes/measure_install.sh "$RUNNER_TEMP/measure"
+      # The Relate CLI spools usage metrics under ~/.config/relate unless told not
+      # to; the repo's launchers (os_env in preflight/paths.py, scripts/relate)
+      # pass DO_NOT_TRACK=1. This sees files still there at the end of the job.
+      - name: No Relate usage-metrics file left in HOME
+        if: always()
+        run: python3 -I spikes/check_telemetry_left.py
 
   conformance:
     runs-on: ubuntu-latest
@@ -84,3 +115,9 @@ jobs:
           scripts/install-relate.sh
       - name: Toolgraph v0.4.1 Neo4j-path suite against a Relate writer (N=32)
         run: scripts/conformance.sh "$RUNNER_TEMP/conformance" --max-traversal-depth 32
+      # The Relate CLI spools usage metrics under ~/.config/relate unless told not
+      # to; the repo's launchers (os_env in preflight/paths.py, scripts/relate)
+      # pass DO_NOT_TRACK=1. This sees files still there at the end of the job.
+      - name: No Relate usage-metrics file left in HOME
+        if: always()
+        run: python3 -I spikes/check_telemetry_left.py

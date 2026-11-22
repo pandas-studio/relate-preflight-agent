@@ -1,0 +1,125 @@
+# spikes/probe_telemetry.py, Darwin arm64, Relate v1.1.0
+# every Relate call under sandbox-exec: outbound denied but loopback and Unix sockets
+# each case in its own fresh HOME, env -i
+# query: relate query --database demo/store.rl --read-only --jsonl 'MATCH (n) RETURN count(n) AS n'
+
+A (no variable)  <home:A>
+   query: exit 0, n=28
+   new telemetry files: 1 {'spool': 1}; gone since before: 0
+   other files: ['state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: None -> None
+B {'DO_NOT_TRACK': '1'}  <home:B>
+   query: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: []; state.json keys: None
+   delivery_backoff_until: None -> None
+C {'RELATE_TELEMETRY': 'off'}  <home:C-off>
+   query: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: []; state.json keys: None
+   delivery_backoff_until: None -> None
+C {'RELATE_TELEMETRY': '0'}  <home:C-0>
+   query: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: []; state.json keys: None
+   delivery_backoff_until: None -> None
+C {'RELATE_TELEMETRY': 'false'}  <home:C-false>
+   query: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: []; state.json keys: None
+   delivery_backoff_until: None -> None
+C {'RELATE_TELEMETRY': 'disabled'}  <home:C-disabled>
+   query: exit 0, n=28
+   new telemetry files: 1 {'spool': 1}; gone since before: 0
+   other files: ['state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: None -> None
+
+status, each in a fresh HOME
+   A (no variable): exit 0: enabled (default)
+   B {'DO_NOT_TRACK': '1'}: exit 0: disabled (DO_NOT_TRACK)
+   C-off {'RELATE_TELEMETRY': 'off'}: exit 0: disabled (RELATE_TELEMETRY)
+   C-0 {'RELATE_TELEMETRY': '0'}: exit 0: disabled (RELATE_TELEMETRY)
+   C-false {'RELATE_TELEMETRY': 'false'}: exit 0: disabled (RELATE_TELEMETRY)
+   C-disabled {'RELATE_TELEMETRY': 'disabled'}: exit 0: enabled (default)
+
+E {'DO_NOT_TRACK': '1'} over a persisted `relate telemetry on`
+   <home:E0-control> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   <home:E0-candidate> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   control query (no variable): exit 0, n=28
+   new telemetry files: 3 {'claim': 2, 'spool': 1}; gone since before: 2
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.409514Z -> 2026-11-22T07:09:31.409514Z
+   candidate query {'DO_NOT_TRACK': '1'}: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.479500Z -> 2026-11-22T07:09:31.479500Z
+   [qualifies]
+E {'RELATE_TELEMETRY': 'off'} over a persisted `relate telemetry on`
+   <home:E1-control> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   <home:E1-candidate> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   control query (no variable): exit 0, n=28
+   new telemetry files: 3 {'claim': 2, 'spool': 1}; gone since before: 2
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.597846Z -> 2026-11-22T07:09:31.597846Z
+   candidate query {'RELATE_TELEMETRY': 'off'}: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.665876Z -> 2026-11-22T07:09:31.665876Z
+   [qualifies]
+E {'RELATE_TELEMETRY': '0'} over a persisted `relate telemetry on`
+   <home:E2-control> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   <home:E2-candidate> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   control query (no variable): exit 0, n=28
+   new telemetry files: 3 {'claim': 2, 'spool': 1}; gone since before: 2
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.780221Z -> 2026-11-22T07:09:31.780221Z
+   candidate query {'RELATE_TELEMETRY': '0'}: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.849708Z -> 2026-11-22T07:09:31.849708Z
+   [qualifies]
+E {'RELATE_TELEMETRY': 'false'} over a persisted `relate telemetry on`
+   <home:E3-control> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   <home:E3-candidate> telemetry on: exit 0; status: exit 0: enabled (config file);
+   baseline: 2 telemetry files
+   control query (no variable): exit 0, n=28
+   new telemetry files: 3 {'claim': 2, 'spool': 1}; gone since before: 2
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:31.964471Z -> 2026-11-22T07:09:31.964471Z
+   candidate query {'RELATE_TELEMETRY': 'false'}: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: ['config.json', 'config.lock', 'state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: 2026-11-22T07:09:32.032476Z -> 2026-11-22T07:09:32.032476Z
+   [qualifies]
+
+qualified: [{'DO_NOT_TRACK': '1'}, {'RELATE_TELEMETRY': 'off'}, {'RELATE_TELEMETRY': '0'}, {'RELATE_TELEMETRY': 'false'}]
+chosen switch: {'DO_NOT_TRACK': '1'}
+
+D {'DO_NOT_TRACK': '1', 'RELATE_TELEMETRY': 'on'}  <home:D>
+   query: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: []; state.json keys: None
+   delivery_backoff_until: None -> None
+
+F a copy of A's HOME (spool present), then the query with {'DO_NOT_TRACK': '1'}  <home:F>
+   before: 1 telemetry files present
+   query: exit 0, n=28
+   new telemetry files: 0 ; gone since before: 0
+   other files: ['state.json', 'state.lock']; state.json keys: ['cli_version_last_run', 'delivery_backoff_until', 'feedback_ask_last', 'install_id', 'notice_shown']
+   delivery_backoff_until: None -> None
+
+# The replay with the fix (issue #4's rehearsal repeated), 2026-11-22, Darwin arm64,
+# Relate v1.1.0, same sandbox-exec profile, fresh HOME and work directory:
+#   sandbox-exec -p "$PROFILE" env -i HOME=<home> PATH=/usr/bin:/bin LANG=C.UTF-8 scripts/replay --workdir <work>
+exit 0
+checks: 38 ok (--verbose prints each)
+RESULT: PASS
+files under <home>: 0 (no .config/relate)
+telemetry-* files under <home>: 0

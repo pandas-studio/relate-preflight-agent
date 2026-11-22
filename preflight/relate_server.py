@@ -119,7 +119,10 @@ PREVIEW_FEATURES = "hybrid-search"
 
 
 def serve_env(user: str, password: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Allowlisted OS keys, the credential and the preview flag; inherited RELATE_* are dropped."""
+    """``os_env`` (allowlisted OS keys and ``CHILD_ENV``), the credential and the preview flag.
+
+    Inherited ``RELATE_*`` are dropped.
+    """
     env = os_env(base_env)
     env["RELATE_AUTH"] = f"{user}:{password}"
     env["RELATE_PREVIEW"] = PREVIEW_FEATURES

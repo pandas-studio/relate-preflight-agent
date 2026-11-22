@@ -29,7 +29,7 @@ from preflight.embeddings import (
     synthetic_vector,
     text_sha256,
 )
-from preflight.paths import OS_ENV_KEYS, REPO
+from preflight.paths import CHILD_ENV, OS_ENV_KEYS, REPO
 from preflight.record_embeddings import coverage, fixture_texts
 from preflight.search_index import (
     _EXPECTED_INDEXES,
@@ -554,13 +554,15 @@ def test_search_server_env_is_an_allowlist(monkeypatch):
         monkeypatch.setenv(name, "from-the-shell-" + "x" * 20)
     base = {READER_URL_ENV: "http://127.0.0.1:1/mcp", READER_PASSWORD_ENV: "pw"}
     fixture = search_connection(ProviderSpec(), reader_url="http://127.0.0.1:1/mcp", password="pw")
-    extra = set(fixture["env"]) - set(OS_ENV_KEYS)
+    assert {k: fixture["env"][k] for k in CHILD_ENV} == CHILD_ENV
+    extra = set(fixture["env"]) - set(OS_ENV_KEYS) - set(CHILD_ENV)
     assert {k: fixture["env"][k] for k in extra} == base | ProviderSpec().env()
     assert fixture["args"] == ["-I", "-m", "preflight.search_server"]
     live = search_connection(
         ProviderSpec("live"), reader_url="http://127.0.0.1:1/mcp", password="pw", api_key="k" * 24
     )
-    extra = set(live["env"]) - set(OS_ENV_KEYS)
+    assert {k: live["env"][k] for k in CHILD_ENV} == CHILD_ENV
+    extra = set(live["env"]) - set(OS_ENV_KEYS) - set(CHILD_ENV)
     want = base | ProviderSpec("live").env() | {"OPENAI_API_KEY": "k" * 24}
     assert {k: live["env"][k] for k in extra} == want
     for spec, key in ((ProviderSpec(), "k" * 24), (ProviderSpec("live"), None)):

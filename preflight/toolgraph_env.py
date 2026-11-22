@@ -7,8 +7,9 @@ console script is run directly, not through ``uv run``, so no ``UV_*``
 variable and no implicit sync can change what runs.
 
 The child environment is built from an allowlist: the OS keys in
-``preflight.paths.OS_ENV_KEYS`` plus the values set here. Toolgraph's CLI
-loads ``./.env`` from the caller's working directory (v0.4.1
+``preflight.paths.OS_ENV_KEYS``, the fixed ``preflight.paths.CHILD_ENV`` and
+the values set here. Toolgraph's CLI loads ``./.env`` from the caller's
+working directory (v0.4.1
 ``config.py:load_dotenv_file``); ``PYTHON_DOTENV_DISABLED=1`` turns that off
 (python-dotenv 1.2.4 ``main.py:418``), so the API key in this repo's ``.env``
 never reaches toolgraph. The caller's working directory is kept, so relative
