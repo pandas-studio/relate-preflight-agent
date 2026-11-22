@@ -1,3 +1,6 @@
-# spikes/probe_live.py, 2026-11-18
-skipped: no key (put ANTHROPIC_API_KEY in .env to run this probe)
+# spikes/probe_live.py, 2026-11-22
+model: claude-opus-5-5
+stop_reason: tool_use
+tool_calls: [{"name": "archive_files", "args": {"item_id": "scratch-1"}}]
+RESULT: PASS
 probe exit=0
