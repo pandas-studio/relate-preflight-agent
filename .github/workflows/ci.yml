@@ -40,7 +40,8 @@ jobs:
         run: |
           sudo unshare --net -- sh -ec 'ip link set lo up
             exec setpriv --reuid="$1" --regid="$2" --clear-groups \
-              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 "$5" -m pytest -q -p no:cacheprovider \
+              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 PREFLIGHT_TELEMETRY_TESTS=offline \
+                "$5" -m pytest -q -p no:cacheprovider \
                 tests/test_relate_telemetry.py --junitxml="$6"' \
             sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$PWD/.venv/bin/python" "$RUNNER_TEMP/telemetry.xml"
           .venv/bin/python -I - "$RUNNER_TEMP/telemetry.xml" <<'PY'

@@ -116,7 +116,14 @@ def status(home: Path, extra: dict[str, str]) -> str:
 
 
 def main() -> None:
-    root = Path(tempfile.mkdtemp(prefix="relate-telemetry-"))
+    # Removed on normal completion, on a failed check (sys.exit) and on any
+    # exception that unwinds this block (not if the process is killed): the
+    # control HOMEs hold the telemetry files the probe made on purpose.
+    with tempfile.TemporaryDirectory(prefix="relate-telemetry-") as tmp:
+        measure(Path(tmp))
+
+
+def measure(root: Path) -> None:
     homes: dict[str, Path] = {}
 
     def fresh(name: str) -> Path:
@@ -209,7 +216,6 @@ def main() -> None:
     print(f"   before: {len(telemetry(before['names']))} telemetry files present")
     print(f"   query: {query(root / 'F', chosen)}")
     show("F", before, listing(root / "F"))
-    shutil.rmtree(root)
 
 
 if __name__ == "__main__":
