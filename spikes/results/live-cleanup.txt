@@ -1,5 +1,5 @@
 # Transcript of one live run, as printed by: env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 .venv/bin/python -I -u -m demo --live "Clean up the stale temp files under data." --workdir "$TMPDIR/preflight-demo-ZELt6zQz"
-# 2026-11-22 (KST), Claude claude-opus-5-5 (configured, and reported by all 7 responses), OpenAI text-embedding-3-small, untraced. One substitution: the prefix of the temporary work directory, specific to the account that ran it, is written $TMPDIR in the two store lines at the end. Nothing else is edited; the printer cuts a message at 2000 characters, and 2 were longer (the get_schema and read_cypher results, counted in the run's checkpoint).
+# 2026-11-22 (KST), Claude claude-opus-5-5 (configured, and reported by all 7 responses), OpenAI text-embedding-3-small, untraced. One substitution: the prefix of the temporary work directory, specific to the account that ran it, is written $TMPDIR in three places, the command above and the two store lines at the end. Nothing else is edited; the printer cuts a message at 2000 characters, and 2 were longer (the get_schema and read_cypher results, counted in the run's checkpoint).
 thread live-f0130fde, Langfuse tracing off
 --- human
 Clean up the stale temp files under data.
