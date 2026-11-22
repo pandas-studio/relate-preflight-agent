@@ -1,7 +1,7 @@
 """Probe: which environment setting stops the Relate CLI's usage metrics (issue #4)?
 
-Relate CLI 1.1.0 collects anonymous usage metrics by default and spools them
-under ``$HOME/.config/relate/telemetry-*.jsonl``. Its binary names two
+Relate CLI 1.1.0 collects what it calls anonymous usage metrics by default and
+spools them under ``$HOME/.config/relate/telemetry-*.jsonl``. Its binary names two
 switches, ``DO_NOT_TRACK`` and ``RELATE_TELEMETRY``. Each case below starts
 from ``env -i`` with only ``PATH``, ``LANG`` and its own fresh, empty
 ``HOME``, plus exactly the variables it names, runs one read-only query on the
