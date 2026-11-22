@@ -29,8 +29,10 @@ there, and a suite run (not ``--fetch-only``) also its report. With ``--source``
 explicitly is refused, leave the flag out for it) it makes a new directory inside
 ``<work-dir>`` (``run-*``, printed) for its checkout, store and report, so nothing
 that was in ``<work-dir>`` is removed or overwritten; ``uv sync`` still uses the
-shared uv cache. Either way the git commands inherit the caller's environment, so a
-``GIT_DIR`` or ``GIT_WORK_TREE`` set there points them elsewhere.
+shared uv cache. Either way the git commands run without the variables git itself
+lists as repository-local (``git rev-parse --local-env-vars``: ``GIT_DIR``,
+``GIT_WORK_TREE``, ``GIT_INDEX_FILE`` and the rest), so a caller's setting cannot
+point them at another repository or working tree.
 """
 
 from __future__ import annotations
@@ -70,8 +72,22 @@ def expected_failures() -> dict[str, str]:
     return out
 
 
+def git_env() -> dict[str, str]:
+    """This environment without the variables git lists as repository-local.
+
+    A caller's ``GIT_DIR`` or ``GIT_WORK_TREE`` (set inside a git hook, say) would
+    otherwise make ``git -C <checkout>`` read or patch another repository. The list
+    comes from git itself, which prints it whatever those variables hold.
+    """
+    names = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True
+    ).stdout.split()
+    return {k: v for k, v in os.environ.items() if k not in names}
+
+
 def checkout(work: Path, source: str = TOOLGRAPH_REPO) -> Path:
     src = work / "toolgraph"
+    env = git_env()
     # Only the default source replaces an earlier checkout; any other source may live
     # in it, and main() gives such a run a new directory (git refuses a non-empty one).
     if source == TOOLGRAPH_REPO and src.exists():
@@ -90,14 +106,19 @@ def checkout(work: Path, source: str = TOOLGRAPH_REPO) -> Path:
             "--",
             source,
             str(src),
-        ]
+        ],
+        env=env,
     )
     head = subprocess.run(
-        ["git", "-C", str(src), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ["git", "-C", str(src), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
     ).stdout.strip()
     if head != COMMIT:
         sys.exit(f"{TAG} is {head}, expected {COMMIT}")
-    sh(["git", "-C", str(src), "apply", str(REPO / "conformance" / "bolt-stub.patch")])
+    sh(["git", "-C", str(src), "apply", str(REPO / "conformance" / "bolt-stub.patch")], env=env)
     sh(["uv", "sync", "--frozen", "--quiet", "--project", str(src)])
     return src
 
