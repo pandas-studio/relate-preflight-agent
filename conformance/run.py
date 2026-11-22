@@ -29,7 +29,8 @@ there, and a suite run (not ``--fetch-only``) also its report. With ``--source``
 explicitly is refused, leave the flag out for it) it makes a new directory inside
 ``<work-dir>`` (``run-*``, printed) for its checkout, store and report, so nothing
 that was in ``<work-dir>`` is removed or overwritten; ``uv sync`` still uses the
-shared uv cache.
+shared uv cache. Either way the git commands inherit the caller's environment, so a
+``GIT_DIR`` or ``GIT_WORK_TREE`` set there points them elsewhere.
 """
 
 from __future__ import annotations
