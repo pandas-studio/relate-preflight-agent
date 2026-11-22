@@ -771,7 +771,7 @@ def run_queries(rca: Path) -> dict[str, list[dict]]:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
-        print("usage: scripts/rca <workdir>   (a replay's --workdir)", file=sys.stderr)
+        print("usage: scripts/rca <workdir>   (a finished run's --workdir)", file=sys.stderr)
         return 2
     try:
         rca = build(Path(args[0]))
