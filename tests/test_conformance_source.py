@@ -2,14 +2,18 @@
 
 CI fetches once with the network (``--fetch-only``), then runs the suite without it,
 cloning afresh from that local fetch (``--source``). These tests use a local git
-repository standing in for toolgraph; ``git apply`` of the Bolt stub and ``uv sync``
-are recorded instead of run, and no Relate process starts.
+repository standing in for toolgraph, which is also a uv project with no dependencies.
+Most tests record ``git apply`` of the Bolt stub and ``uv sync`` instead of running
+them; the ones that say so apply a small stub and run ``uv`` for real, without the
+network. No Relate process starts.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,8 +26,9 @@ _spec.loader.exec_module(run)
 
 
 def git(cwd: Path, *args: str) -> str:
-    # without the caller's repository-local git variables (pytest run from a git hook
-    # would otherwise point these fixture commands at the caller's repository)
+    # in the runner's own git environment: none of the caller's git variables, no
+    # global or system configuration, no template (a developer's hooks or signing
+    # settings would otherwise reach these fixture commands)
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         check=True,
@@ -33,9 +38,29 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-@pytest.fixture
-def upstream(tmp_path, monkeypatch) -> Path:
-    """A repository with the pinned tag, where COMMIT is its tagged commit.
+# A uv project with nothing to install: no dependencies, and no [build-system], so
+# uv does not build the project itself. LOCK is what `uv lock` writes for it.
+PROJECT = """\
+[project]
+name = "upstream"
+version = "0"
+requires-python = ">=3.9"
+dependencies = []
+"""
+LOCK = """\
+version = 1
+revision = 3
+requires-python = ">=3.9"
+
+[[package]]
+name = "upstream"
+version = "0"
+source = { virtual = "." }
+"""
+
+
+def make_upstream(tmp_path: Path) -> Path:
+    """A repository with the pinned tag; the caller sets COMMIT to its tagged commit.
 
     The tagged commit has a parent, so a ``--depth 1`` clone of it is shallow.
     """
@@ -44,16 +69,22 @@ def upstream(tmp_path, monkeypatch) -> Path:
     git(repo, "init", "-q")
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
-    # the caller's git config may sign commits and tags; nothing here can sign
-    git(repo, "config", "commit.gpgSign", "false")
-    git(repo, "config", "tag.gpgSign", "false")
     (repo / "tests").mkdir()
     (repo / "tests" / "conftest.py").write_text("# earlier\n")
+    (repo / "pyproject.toml").write_text(PROJECT)
+    (repo / "uv.lock").write_text(LOCK)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "earlier")
     (repo / "tests" / "conftest.py").write_text("# pinned\n")
     git(repo, "commit", "-q", "-am", "pinned")
     git(repo, "tag", run.TAG)
+    return repo
+
+
+@pytest.fixture
+def upstream(tmp_path, monkeypatch) -> Path:
+    """``make_upstream``'s repository, with COMMIT set to its tagged commit."""
+    repo = make_upstream(tmp_path)
     monkeypatch.setattr(run, "COMMIT", git(repo, "rev-parse", "HEAD"))
     return repo
 
@@ -260,7 +291,6 @@ def test_a_callers_git_repository_variables_reach_neither_repository(
     git(decoy, "init", "-q")
     git(decoy, "config", "user.email", "t@example.invalid")
     git(decoy, "config", "user.name", "t")
-    git(decoy, "config", "commit.gpgSign", "false")
     (decoy / "tests").mkdir()
     (decoy / "tests" / "conftest.py").write_text("# pinned\n")
     git(decoy, "add", "-A")
@@ -279,6 +309,158 @@ def test_a_callers_git_repository_variables_reach_neither_repository(
     assert snapshot(decoy) == before
     assert git(src, "rev-parse", "HEAD") == run.COMMIT
     assert (src / "tests" / "conftest.py").read_text() == "# pinned\n# stub\n"
+
+
+def test_a_callers_uv_project_environment_is_not_the_one_synced(tmp_path, upstream, monkeypatch):
+    # uv runs for real here (offline: the fixture project has nothing to install)
+    fetched = fetch(upstream, tmp_path / "fetch")
+    # a decoy environment uv would sync: it holds a distribution no project asks for
+    decoy = tmp_path / "decoy"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(decoy)], check=True)
+    (site,) = decoy.glob("lib/python*/site-packages")
+    marker, info = site / "marker_pkg", site / "marker_pkg-1.0.dist-info"
+    marker.mkdir()
+    (marker / "__init__.py").write_text("x = 1\n")
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: marker-pkg\nVersion: 1.0\n")
+    (info / "RECORD").write_text(
+        "marker_pkg/__init__.py,,\nmarker_pkg-1.0.dist-info/METADATA,,\n"
+        "marker_pkg-1.0.dist-info/RECORD,,\n"
+    )
+    (tmp_path / "repo" / "conformance").mkdir(parents=True)
+    (tmp_path / "repo" / "conformance" / "bolt-stub.patch").write_text(STUB)
+    monkeypatch.setattr(run, "REPO", tmp_path / "repo")
+    # the same uv inputs for the run and for the control: an empty HOME, none of the
+    # caller's uv settings, no network, and the interpreter this test runs on found
+    # first on PATH (uv does not take a virtual environment's python from PATH)
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in [n for n in os.environ if n.startswith("UV_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{Path(sys.base_prefix) / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(decoy))
+    before = snapshot(decoy)
+    src = run.checkout(tmp_path / "work", source=fetched.as_uri())
+    assert snapshot(decoy) == before
+    assert (src / ".venv" / "pyvenv.cfg").is_file()
+    # control: the same sync of an equal checkout in the runner's own environment, with
+    # only the caller's variable let through, goes to the decoy and removes the
+    # distribution
+    control = subprocess.run(
+        ["uv", "sync", "--frozen", "--quiet", "--project", str(fetched)],
+        env=run.uv_env(fetched) | {"UV_PROJECT_ENVIRONMENT": str(decoy)},
+        capture_output=True,
+        text=True,
+    )
+    assert control.returncode == 0, control.stderr
+    assert not marker.exists()
+    assert not (fetched / ".venv").exists()
+
+
+HOOK = """\
+#!/bin/sh
+echo {name} >> "{log}"
+exit 1
+"""
+
+
+@pytest.mark.parametrize("source", ["core.hooksPath", "init.templateDir"])
+def test_a_global_git_hook_source_reaches_neither_the_fixtures_nor_the_clone(
+    tmp_path, recorded, monkeypatch, source
+):
+    # a clean repository for the control to clone, made before HOME changes
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q")
+    git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+        "--allow-empty", "-m", "seed")  # fmt: skip
+    # a HOME whose global git configuration names hooks that log and fail, either as
+    # the hooks directory or as the template every new repository is made from
+    log = tmp_path / "hooks.log"
+    hooks = tmp_path / "hostile" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("pre-commit", "post-checkout"):
+        (hooks / name).write_text(HOOK.format(name=name, log=log))
+        (hooks / name).chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    section, key = source.split(".")
+    value = hooks if source == "core.hooksPath" else hooks.parent
+    (home / ".gitconfig").write_text(f"[{section}]\n\t{key} = {value}\n")
+    monkeypatch.setenv("HOME", str(home))
+
+    def logged() -> list[str]:
+        return log.read_text().splitlines() if log.exists() else []
+
+    # control: with that HOME and nothing else, a commit and a clone both run a hook
+    # and fail
+    plain = {"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
+    control = tmp_path / "control"
+    subprocess.run(["git", "init", "-q", str(control)], check=True, env=plain)
+    commit = subprocess.run(
+        ["git", "-C", str(control), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "commit", "-q", "--allow-empty", "-m", "control"],
+        env=plain,
+        capture_output=True,
+    )  # fmt: skip
+    assert commit.returncode != 0
+    assert logged() == ["pre-commit"]
+    clone = subprocess.run(
+        ["git", "clone", "-q", seed.as_uri(), str(tmp_path / "control-clone")],
+        env=plain,
+        capture_output=True,
+    )
+    assert clone.returncode != 0
+    assert logged() == ["pre-commit", "post-checkout"]
+    # the fixture commands and the runner's clone: no hook runs, none is installed
+    upstream = make_upstream(tmp_path)
+    monkeypatch.setattr(run, "COMMIT", git(upstream, "rev-parse", "HEAD"))
+    fetched = fetch(upstream, tmp_path / "fetch")
+    src = run.checkout(tmp_path / "work", source=fetched.as_uri())
+    assert git(src, "rev-parse", "HEAD") == run.COMMIT
+    assert logged() == ["pre-commit", "post-checkout"]
+    assert not (upstream / ".git" / "hooks").exists()
+    assert not (src / ".git" / "hooks").exists()
+
+
+def test_git_and_uv_get_the_allowlisted_environment_and_nothing_else_of_the_callers(
+    tmp_path, monkeypatch
+):
+    caller = {
+        "GIT_DIR": "/elsewhere/.git",
+        "GIT_SSH_COMMAND": "ssh -i /elsewhere/key",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_GLOBAL": "/elsewhere/gitconfig",
+        "GIT_TEMPLATE_DIR": "/elsewhere/template",
+        "VIRTUAL_ENV": "/elsewhere/venv",
+        "UV_INDEX_URL": "https://mirror.invalid/simple",
+        "UV_CONFIG_FILE": "/elsewhere/uv.toml",
+        "UV_PROJECT_ENVIRONMENT": "/elsewhere/venv",
+        "HTTPS_PROXY": "http://proxy.invalid:3128",
+        "UV_OFFLINE": "1",
+        "UV_CACHE_DIR": "/caller/uv-cache",
+        "UV_PYTHON_INSTALL_DIR": "/caller/uv-python",
+    }
+    for name, value in caller.items():
+        monkeypatch.setenv(name, value)
+    base = run.os_env()
+    assert not set(base) & set(caller)
+    assert run.git_env() == base | {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TEMPLATE_DIR": "",
+    }
+    # a relative checkout path: the project environment is still an absolute path
+    monkeypatch.chdir(tmp_path)
+    assert run.uv_env(Path("work") / "toolgraph") == base | {
+        "UV_OFFLINE": "1",
+        "UV_CACHE_DIR": "/caller/uv-cache",
+        "UV_PYTHON_INSTALL_DIR": "/caller/uv-python",
+        "UV_CONFIG_FILE": os.devnull,
+        "UV_PROJECT_ENVIRONMENT": str(Path.cwd() / "work" / "toolgraph" / ".venv"),
+    }
 
 
 def test_a_source_whose_tag_is_another_commit_is_refused(tmp_path, upstream, recorded, monkeypatch):
