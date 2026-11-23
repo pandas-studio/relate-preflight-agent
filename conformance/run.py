@@ -34,13 +34,17 @@ shared uv cache.
 Either way ``git`` and ``uv`` get an environment built here, not the caller's: the
 operating-system keys of ``os_env()`` (``PATH``, ``HOME``, ``TMPDIR``, the locale, and
 ``SYSTEMROOT`` and ``USERPROFILE`` if set), and then for
-git no global or system configuration and no template directory, for uv the caller's
+git the null device in place of ``HOME`` and as ``GIT_CONFIG_GLOBAL``, the system
+configuration and the system attributes file switched off (``GIT_CONFIG_NOSYSTEM``,
+``GIT_ATTR_NOSYSTEM``) and no template directory, for uv the caller's
 ``UV_CACHE_DIR``, ``UV_PYTHON_INSTALL_DIR`` and ``UV_OFFLINE`` if set, no configuration
 file (the checkout's ``.python-version`` still applies) and the checkout's own
 ``.venv`` as the project environment. A caller's ``GIT_DIR``, ``UV_PROJECT_ENVIRONMENT``,
 hooks path or ``uv.toml`` therefore cannot point them at another repository,
-environment or hook; nor does a proxy or certificate setting arrive, so the clone and
-the online ``uv sync`` need a direct connection.
+environment or hook, and the ``.config/git/ignore``, ``.config/git/attributes`` and
+``.netrc`` of the caller's ``HOME`` do not reach git (those three were measured); nor
+does a proxy or certificate setting arrive, so the clone and the online ``uv sync``
+need a direct connection.
 """
 
 from __future__ import annotations
@@ -86,16 +90,26 @@ UV_ENV_KEYS = ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE")
 
 
 def git_env() -> dict[str, str]:
-    """``os_env()``, with no global or system git configuration and no template.
+    """``os_env()`` with the null device as ``HOME``, and git's own switches set.
 
     None of the caller's git variables arrive (a ``GIT_DIR`` set inside a git hook
-    would make ``git -C <checkout>`` read or patch another repository), and with
-    ``HOME`` still passed on, neither does the user's configuration: a global
-    ``core.hooksPath`` or ``init.templateDir`` would run its hooks in the clone.
+    would make ``git -C <checkout>`` read or patch another repository). Nor does the
+    caller's ``HOME``, under which git reads more than its global configuration.
+    Measured with it passed on: ``.config/git/ignore`` kept a file out of ``git add``,
+    ``.config/git/attributes`` changed the bytes checked out, and a ``.netrc``
+    credential was sent. The other four, one each: ``GIT_CONFIG_GLOBAL`` points the
+    user's configuration at the null device (a global ``core.hooksPath`` or
+    ``init.templateDir`` would run its hooks in the clone), ``GIT_CONFIG_NOSYSTEM``
+    switches off the system configuration, ``GIT_ATTR_NOSYSTEM`` the system
+    attributes file (checked: the path ``git var GIT_ATTR_SYSTEM`` reports), and the
+    empty ``GIT_TEMPLATE_DIR`` keeps a template from being copied into the clone.
+    uv still gets the caller's ``HOME`` (``uv_env``).
     """
     return os_env() | {
+        "HOME": os.devnull,
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
         "GIT_TEMPLATE_DIR": "",
     }
 

@@ -10,10 +10,13 @@ network. No Relate process starts.
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -26,9 +29,10 @@ _spec.loader.exec_module(run)
 
 
 def git(cwd: Path, *args: str) -> str:
-    # in the runner's own git environment: none of the caller's git variables, no
-    # global or system configuration, no template (a developer's hooks or signing
-    # settings would otherwise reach these fixture commands)
+    # in the runner's own git environment: none of the caller's git variables, not
+    # the caller's HOME, no global or system configuration, no template (a developer's
+    # hooks, signing settings or ignore file would otherwise reach these fixture
+    # commands)
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         check=True,
@@ -386,9 +390,9 @@ def test_a_global_git_hook_source_reaches_neither_the_fixtures_nor_the_clone(
         (hooks / name).chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
-    section, key = source.split(".")
     value = hooks if source == "core.hooksPath" else hooks.parent
-    (home / ".gitconfig").write_text(f"[{section}]\n\t{key} = {value}\n")
+    # written by git, which quotes the value: a path holding "#" or ";" would end there
+    git(home, "config", "--file", str(home / ".gitconfig"), source, str(value))
     monkeypatch.setenv("HOME", str(home))
 
     def logged() -> list[str]:
@@ -425,6 +429,118 @@ def test_a_global_git_hook_source_reaches_neither_the_fixtures_nor_the_clone(
     assert not (src / ".git" / "hooks").exists()
 
 
+def through_home(home: Path) -> dict[str, str]:
+    """The runner's git environment with only the caller's HOME let through: a control."""
+    return run.git_env() | {"HOME": str(home)}
+
+
+@pytest.mark.parametrize("name", ["ignore", "attributes"])
+def test_a_git_file_under_the_callers_home_reaches_neither_the_fixtures_nor_the_clone(
+    tmp_path, recorded, monkeypatch, name
+):
+    # the caller's HOME, before any fixture is made, holds git's default ignore file
+    # hiding uv.lock, or its default attributes file checking text out with CRLF
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    line = "uv.lock\n" if name == "ignore" else "* text eol=crlf\n"
+    (home / ".config" / "git" / name).write_text(line)
+    monkeypatch.setenv("HOME", str(home))
+    upstream = make_upstream(tmp_path)
+    monkeypatch.setattr(run, "COMMIT", git(upstream, "rev-parse", "HEAD"))
+    fetched = fetch(upstream, tmp_path / "fetch")
+    control = tmp_path / "control"
+
+    def with_home(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], check=True, capture_output=True, text=True, env=through_home(home)
+        ).stdout
+
+    if name == "ignore":
+        # control: with that HOME, the fixture's files added the fixture's way leave
+        # uv.lock out of the index
+        control.mkdir()
+        with_home("-C", str(control), "init", "-q")
+        (control / "pyproject.toml").write_text(PROJECT)
+        (control / "uv.lock").write_text(LOCK)
+        with_home("-C", str(control), "add", "-A")
+        assert with_home("-C", str(control), "ls-files").split() == ["pyproject.toml"]
+    else:
+        # control: with that HOME, a clone of the same fetch has CRLF in its tree
+        with_home("-C", str(tmp_path), "clone", "-q", fetched.as_uri(), str(control))
+        assert (control / "tests" / "conftest.py").read_bytes() == b"# pinned\r\n"
+    # the fixture commands and the runner's clone: every file tracked, bytes as committed
+    assert "uv.lock" in git(upstream, "ls-files").split()
+    src = run.checkout(tmp_path / "work", source=fetched.as_uri())
+    assert "uv.lock" in git(src, "ls-files").split()
+    assert (src / "tests" / "conftest.py").read_bytes() == b"# pinned\n"
+
+
+@pytest.fixture
+def challenge():
+    """A loopback HTTP server asking for Basic credentials: its URL, and what it was sent.
+
+    Each request's ``Authorization`` header (None without one) is appended to the list.
+    """
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10  # for a read on the connection, so a stalled request ends
+
+        def do_GET(self):
+            sent = self.headers.get("Authorization")
+            seen.append(sent)
+            if sent is None:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="test"')
+            else:
+                self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_port}/r.git", seen
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_netrc_under_the_callers_home_is_not_sent(tmp_path, monkeypatch, challenge):
+    url, seen = challenge
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".netrc").write_text("machine 127.0.0.1 login u password p\n")
+    (home / ".netrc").chmod(0o600)
+    monkeypatch.setenv("HOME", str(home))
+    # both commands start in an empty repository of this test's own: ls-remote reads
+    # the local configuration of the repository it is started in (a rewritten URL or
+    # an extra header there would change what the server is sent)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+
+    def asked(env: dict[str, str]) -> list[str | None]:
+        """What one ls-remote sent; git exits non-zero either way (401, then 404)."""
+        seen.clear()
+        subprocess.run(
+            ["git", "-C", str(repo), "ls-remote", url],
+            env=env | {"GIT_TERMINAL_PROMPT": "0"},
+            capture_output=True,
+            timeout=60,
+        )
+        return list(seen)
+
+    # control: with that HOME, git answers the challenge with the file's credential
+    assert "Basic " + base64.b64encode(b"u:p").decode() in asked(through_home(home))
+    # the runner's environment: the request arrives, and no request carries one
+    sent = asked(run.git_env())
+    assert sent and set(sent) == {None}
+
+
 def test_git_and_uv_get_the_allowlisted_environment_and_nothing_else_of_the_callers(
     tmp_path, monkeypatch
 ):
@@ -434,6 +550,8 @@ def test_git_and_uv_get_the_allowlisted_environment_and_nothing_else_of_the_call
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_GLOBAL": "/elsewhere/gitconfig",
         "GIT_TEMPLATE_DIR": "/elsewhere/template",
+        "GIT_ATTR_NOSYSTEM": "0",
+        "XDG_CONFIG_HOME": "/elsewhere/config",
         "VIRTUAL_ENV": "/elsewhere/venv",
         "UV_INDEX_URL": "https://mirror.invalid/simple",
         "UV_CONFIG_FILE": "/elsewhere/uv.toml",
@@ -448,8 +566,10 @@ def test_git_and_uv_get_the_allowlisted_environment_and_nothing_else_of_the_call
     base = run.os_env()
     assert not set(base) & set(caller)
     assert run.git_env() == base | {
+        "HOME": os.devnull,
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
         "GIT_TEMPLATE_DIR": "",
     }
     # a relative checkout path: the project environment is still an absolute path
@@ -461,6 +581,13 @@ def test_git_and_uv_get_the_allowlisted_environment_and_nothing_else_of_the_call
         "UV_CONFIG_FILE": os.devnull,
         "UV_PROJECT_ENVIRONMENT": str(Path.cwd() / "work" / "toolgraph" / ".venv"),
     }
+    # HOME, set or not: git gets the null device in its place, uv the caller's own
+    monkeypatch.setenv("HOME", "/caller/home")
+    assert run.git_env()["HOME"] == os.devnull
+    assert run.uv_env(Path("work") / "toolgraph")["HOME"] == "/caller/home"
+    monkeypatch.delenv("HOME")
+    assert run.git_env()["HOME"] == os.devnull
+    assert "HOME" not in run.uv_env(Path("work") / "toolgraph")
 
 
 def test_a_source_whose_tag_is_another_commit_is_refused(tmp_path, upstream, recorded, monkeypatch):
