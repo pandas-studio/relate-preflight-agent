@@ -117,7 +117,7 @@ A call that went to the gate has one of three outcomes:
 - `REFUSED`, with the gate's code, its reason and, for a policy refusal, the graph evidence.
 - `FAILED`, for an error after the call reached the fixture server.
 
-A read tool's call is followed by its answer:
+After a read tool's call it prints:
 
 - `search_tools`: the ranking.
 - `eligible_tools`: the eligible and the rejected tools, with toolgraph's DENY paths.
@@ -165,9 +165,9 @@ The graph is one Relate store, and a run never touches another run's or the comm
 
 Two replays leave the same graph except toolgraph's store UUID, its two timestamps and the search index's publication id. In `demo/store.rl` those four are an all-zero UUID, the Unix epoch twice and 32 zeros, checked exactly by a test; a second test compares every other node and relationship property of a fresh replay's store with the file, vectors included (`demo/snapshot.py`; `.venv/bin/python -I -m demo.snapshot write demo-run` refreshes the file).
 
-That is also what keeps private values out of it: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties.
+Those two tests are also what keep private values out of `demo/store.rl`: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties.
 
-(The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.)
+The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.
 
 The store a run leaves has been checkpointed, so its write-ahead log holds no older values ([measured](spikes/results/store-inspect.txt)).
 
@@ -452,7 +452,7 @@ Direct dependencies, with the license each package declares:
 - **Relate CLI usage metrics** (third-party service, part of the Relate CLI above): the CLI collects what it calls anonymous usage metrics by default (`relate telemetry status` in a fresh `HOME`: `enabled (default)`).
   - **Events and delivery.** The events carry a `distinct_id`, and the CLI keeps an `install_id` in `~/.config/relate/state.json`; its binary names the endpoint `https://api.mixpanel.com/track`, and it spools events under `~/.config/relate/` (`telemetry-*.jsonl`). The event names and keys seen in one replay are listed in [issue #4](https://github.com/pandas-studio/relate-preflight-agent/issues/4); none held query text or a path. Whether events are delivered was not measured.
   - **What this repository does.** The demo, the scripts and the tests launch Relate through `os_env`, which adds `DO_NOT_TRACK=1` (`preflight/paths.py`, `CHILD_ENV`), or through `scripts/relate`, which sets it; only the probe that measured it (`spikes/probe_telemetry.py`) and one control case in `tests/test_relate_telemetry.py` run the CLI without it, offline.
-  - **What was measured.** On macOS arm64, with outbound connections denied except to loopback and Unix sockets, one replay with that setting left no file in its fresh `HOME`, where the issue's replay had left 50; the other cases measured are in [the result](spikes/results/relate-telemetry.txt).
+  - **What was measured.** On macOS arm64, with outbound connections denied except to loopback and Unix sockets, one replay with `DO_NOT_TRACK=1` left no file in its fresh `HOME`, where the issue's replay had left 50; the other cases measured are in [the result](spikes/results/relate-telemetry.txt).
   - **CI.** CI runs every step that starts Relate in a network namespace with only loopback up: through `scripts/no-network`, except the `install-measure` job's replay, which `spikes/measure_install.sh` runs under its own `unshare --net`. The steps that install, and the conformance job's fetch of toolgraph, start no Relate process and keep the network. CI also fails a job that leaves a `telemetry-*` file in the runner's `HOME` (`spikes/check_telemetry_left.py`).
   - **When you run the binary yourself,** Relate's own settings apply (`relate telemetry off`, or `DO_NOT_TRACK=1`).
 - **Kiwi** ([kiwipiepy](https://github.com/bab2min/kiwipiepy) 0.24.1 and kiwipiepy-model 0.24.0, Apache-2.0, by bab2min): Korean morpheme analysis for the full-text source, run locally; the model files are checked against a SHA-256 manifest (`preflight/tokens.py`). Its models were trained by its author on corpora of the National Institute of Korean Language (its NOTICE); this repository redistributes no Kiwi file.
