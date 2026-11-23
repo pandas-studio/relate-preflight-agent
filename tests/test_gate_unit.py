@@ -251,7 +251,7 @@ def test_tool_level_runs_before_bindings_and_arguments():
 
 
 def test_arguments_are_snapshotted_before_any_read():
-    """Codex C4 R1: the caller changes its dict while the graph read is pending."""
+    """The caller changes its dict while the graph read is pending."""
     caller_args = {"item_id": "tmp-1"}
 
     class Mutating(FakeGraph):

@@ -288,7 +288,7 @@ def test_scripted_model_follows_a_matching_run(tmp_path):
         tool(GOOD, name="purge"),
         tool(GOOD, status="error"),
         tool(GOOD | {"code": "DENY_ANCESTOR"}),
-        tool(GOOD | {"allow": False}),  # Codex R1: a field outside the old projection
+        tool(GOOD | {"allow": False}),  # only allow differs
         tool(GOOD | {"detail": "extra"}),
         tool(GOOD | {"result": {"archived": []}}),
         tool(GOOD | {"evidence": [{"at": "x", "policy": "y"}]}),
@@ -356,7 +356,7 @@ def test_scripted_model_checks_a_later_task(tmp_path):
 
 
 def test_comparison_is_json_typed():
-    # Codex R2: Python equality took 0 for false and true for 1
+    # Python's == takes 0 for false and true for 1
     assert same({"allow": False, "count": 1}, {"allow": False, "count": 1})
     assert not same({"allow": 0}, {"allow": False})
     assert not same({"count": True}, {"count": 1})
@@ -383,7 +383,7 @@ OTHER = "11111111-2222-4333-8444-555555555555"
 def test_normalize_read_cypher_drops_only_its_measured_timings():
     body = {"elapsed_ms": 0.1, "plan_cache": "miss", "rows": [{"elapsed_ms": 1}], "audit_ms": 2}
     assert normalize("read_cypher", body, UUID) == {"rows": [{"elapsed_ms": 1}], "audit_ms": 2}
-    # Codex R2: another tool's *_ms key (here a schema label) is never dropped
+    # another tool's *_ms key (here a schema label) is never dropped
     schema = {"audit_ms": {"type": "node", "count": 1}}
     assert normalize("get_schema", schema, UUID) == schema
     assert normalize("archive", {"plan_cache": "x"}, UUID) == {"plan_cache": "x"}
@@ -395,7 +395,7 @@ def test_normalize_replaces_only_this_runs_instance_id():
         "graph_instance_id": "<instance>",
         "graph_state": {"instance_id": "<instance>", "generation": 2},
     }
-    # Codex R2: two different ids must not both become the placeholder
+    # two different ids must not both become the placeholder
     mixed = {"graph_instance_id": UUID, "graph_state": {"instance_id": OTHER}}
     assert normalize("eligible_tools", mixed, UUID) == {
         "graph_instance_id": "<instance>",
@@ -490,7 +490,7 @@ def with_invalid(message: AIMessage, *invalid: tuple) -> AIMessage:
 
 
 def test_invalid_calls_count_toward_the_one_call_rule():
-    # Codex R3: a valid archive next to a malformed purge must not run
+    # a valid archive next to a malformed purge must not run
     mixed = with_invalid(ai(("a", "archive", {"item_id": "tmp-1"})), ("b", "purge", "{oops"))
     assert route(state(mixed)) == "guarded"
     gate, session = FakeGate(ALLOW), FakeSession()
@@ -518,7 +518,7 @@ def test_a_single_invalid_call_is_refused_without_asking_anyone():
 @pytest.mark.parametrize(
     "message",
     [
-        # Codex R4: an id-less call cannot be answered; no id is made up for it
+        # an id-less call cannot be answered; no id is made up for it
         with_invalid(AIMessage(id="x", content=""), (None, "archive", "{")),
         with_invalid(ai(("invalid-0", "archive", {"item_id": "tmp-1"})), (None, "purge", "{")),
         # two calls sharing an id would get two replies under it

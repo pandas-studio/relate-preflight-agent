@@ -208,7 +208,7 @@ def test_every_code_is_covered():
 
 
 def test_reingest_after_approval_is_caught_by_recheck(store):
-    """Codex plan R1: approve archive(tmp-1), then govern the tool itself directly."""
+    """Approve archive(tmp-1), then govern the tool itself directly."""
     store.prepare("pipeline")
 
     async def scenario():

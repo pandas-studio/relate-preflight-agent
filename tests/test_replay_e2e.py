@@ -156,13 +156,13 @@ MUTATIONS = {
     "rejected": ("reason: DENY_VIOLATION", "reason: UNMAPPED"),
     # a schema property type, outside any label name
     "schema": ("destructive_hint: {type: Boolean}", "destructive_hint: {type: String}"),
-    # JSON types: a refusal's allow as 0, a schema count as true (Codex R2)
+    # JSON types: a refusal's allow as 0, a schema count as true
     "allow_int": _c4("allow: false", "allow: 0"),
     "count_bool": ("count: 11", "count: true"),
     # the stored gate_log's evidence comes from the same body; a wrong evidence
     # policy fails the ToolMessage and the gate_log comparison alike
     "evidence": _c4("policy: protected-deny}", "policy: backups-deny}"),
-    # a malformed call's refusal (Codex R4)
+    # a malformed call's refusal
     # (the tool result's line; the rca section names the code again, in a flow row)
     "invalid_call": ("              code: INVALID_CALL\n", "              code: UNKNOWN_TOOL\n"),
     # which calls really executed

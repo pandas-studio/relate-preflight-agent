@@ -253,7 +253,7 @@ def test_two_state_nodes_are_not_fresh(graph, table):
         ("MATCH (y:Resource {uri:$t}) CREATE (:Other)-[:CONTAINS]->(y)", "data-tmp"),
         # the target node itself is gone
         ("MATCH (r:Resource {uri:$t}) DETACH DELETE r", "data-tmp"),
-        # Codex C3 R3: a relabelled node keeps its URI and edges but leaves the
+        # a relabelled node keeps its URI and edges but leaves the
         # Resource-only DENY reads, hiding the DENY below data and above prot-1
         ("MATCH (r:Resource {uri:$b}) REMOVE r:Resource", "data"),
         ("MATCH (r:Resource {uri:$b}) REMOVE r:Resource", "prot-1"),
@@ -274,7 +274,7 @@ def test_tree_drift_reads_as_not_fresh(graph, table, drift, target):
 
 
 def test_drift_beyond_the_query_bound_reads_as_not_fresh(graph, table):
-    """Codex C3 R2: a table at the depth limit plus an edge backups -> root puts a
+    """A table at the depth limit plus an edge backups -> root puts a
     DENY 17 hops above s16, out of reach of the bounded reads."""
     chain = [{"id": r.id, "parent": r.parent, "kind": r.kind} for r in table.resources.values()]
     for i in range(1, CONTAINMENT_DEPTH + 1):
@@ -292,7 +292,7 @@ def test_drift_beyond_the_query_bound_reads_as_not_fresh(graph, table):
 
 
 def test_missing_root_of_a_single_entry_table_reads_as_not_fresh(server):
-    """Codex C3 R2: with no edges at all, only `found` can tell the node is gone."""
+    """With no edges at all, only `found` can tell the node is gone."""
     single = parse_table({"resources": [{"id": "root", "parent": None, "kind": "scope"}]})
     server.fresh(
         {
