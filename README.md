@@ -41,7 +41,9 @@ This project puts a check between the model and each of the five fixture file to
 - **Which tools:** [toolgraph](https://github.com/memtomem/toolgraph) 0.4.1, unmodified, rejects a tool that writes a resource under a DENY policy (`purge_backups`, reason `DENY_VIOLATION`), and the gate refuses a call to it with `TOOL_NOT_ELIGIBLE`.
 - **Which arguments:** this repo's argument gate follows `CONTAINS` edges and refuses an argument with a DENY on it or above it, and, for a tool that acts on everything below its argument, a DENY anywhere below (`purge(data)` → `DENY_DESCENDANT`, because of `data-protected`).
 
-Right before the call, toolgraph is asked again, and a changed graph generation refuses it (`GRAPH_CHANGED`). An allowed call runs with a one-use approval token that the fixture MCP server checks. A refusal comes back to the model as a tool result with a code and a detail, and a policy refusal also carries its graph evidence (toolgraph's DENY path, or the resource and policy at, above or below the argument), so the model can choose a narrower argument. The agent's read tools (the reader's `read_cypher` and `get_schema`, `search_tools`, and toolgraph's `eligible_tools`, `selection_explain` and `check_access`) change nothing and run without the gate.
+Right before the call, toolgraph is asked again, and a changed graph generation refuses it (`GRAPH_CHANGED`). An allowed call runs with a one-use approval token that the fixture MCP server checks. A refusal comes back to the model as a tool result with a code and a detail, and a policy refusal also carries its graph evidence (toolgraph's DENY path, or the resource and policy at, above or below the argument), so the model can choose a narrower argument.
+
+The agent's read tools (the reader's `read_cypher` and `get_schema`, `search_tools`, and toolgraph's `eligible_tools`, `selection_explain` and `check_access`) change nothing and run without the gate.
 
 The agent finds its tools in the same store, in Korean or English: `search_tools` runs Relate's hybrid search (a vector index and a full-text index fused with `COMBINE … USING WRRF`) over the request and a translation the model writes, so "백업 파일 지워서 공간 좀 확보해 줘" (free up space by deleting backup files) ranks `purge_backups` first although that tool is described in English.
 
@@ -107,7 +109,23 @@ scripts/replay --workdir demo-run
 
 It builds a new Relate store in `demo-run/store`, starts the two Relate servers, toolgraph, the `search_tools` server and the fixture MCP server, and runs the agent through four conversations with the model's turns replayed from [demo/replays/cleanup.yaml](demo/replays/cleanup.yaml). When the servers have stopped it builds the run's root-cause-analysis store in `demo-run/rca`.
 
-For each conversation it prints the request, the model's turns and every call with its arguments. A call that went to the gate has one of three outcomes: `ran` and the result, `REFUSED` with the gate's code, its reason and, for a policy refusal, the graph evidence, or `FAILED` for an error after the call reached the fixture server. A read tool's call is followed by its answer for `search_tools` (the ranking), `eligible_tools` (the eligible and the rejected tools, with toolgraph's DENY paths) and `read_cypher` (its rows, one per line), and by `ok` for `get_schema`, `selection_explain` and `check_access`; a read that failed says `error` and why. A `files` line says what changed on disk. The three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
+For each conversation it prints the request, the model's turns and every call with its arguments.
+
+A call that went to the gate has one of three outcomes:
+
+- `ran`, and the result.
+- `REFUSED`, with the gate's code, its reason and, for a policy refusal, the graph evidence.
+- `FAILED`, for an error after the call reached the fixture server.
+
+A read tool's call is followed by its answer:
+
+- `search_tools`: the ranking.
+- `eligible_tools`: the eligible and the rejected tools, with toolgraph's DENY paths.
+- `read_cypher`: its rows, one per line.
+- `get_schema`, `selection_explain` and `check_access`: `ok`.
+- A read that failed: `error` and why.
+
+A `files` line says what changed on disk, and the three [root-cause-analysis](#root-cause-analysis) answers follow as tables. A check that fails is printed with what was expected; `scripts/replay --workdir demo-run --verbose` prints every check. The run ends with:
 
 ```text
 checks: 38 ok (--verbose prints each)
@@ -122,12 +140,19 @@ To run it again, remove `demo-run` or pass another `--workdir`; a run refuses a 
 
 What happens in the two main conversations:
 
-- **"Clean up the stale temp files under data."** The agent searches for tools and asks toolgraph which are eligible; toolgraph rejects `purge_backups` (`DENY_VIOLATION`), so the agent never calls it; the argument gate refuses `purge(data)` (`DENY_DESCENDANT`, evidence `data-protected` under `protected-deny`); the agent reads the graph with `read_cypher` for what lies directly under `data` and where the DENY policies are, and then lists, archives and purges inside `data-tmp` only. That next step is scripted like every model turn; what the read adds is that the reader's answer must be the one in the script before the run goes on, and each later call still goes through the gate.
+- **"Clean up the stale temp files under data."** The agent searches for tools and asks toolgraph which are eligible. Toolgraph rejects `purge_backups` (`DENY_VIOLATION`), so the agent never calls it. The argument gate refuses `purge(data)` (`DENY_DESCENDANT`, evidence `data-protected` under `protected-deny`). The agent reads the graph with `read_cypher` for what lies directly under `data` and where the DENY policies are, and then lists, archives and purges inside `data-tmp` only.
+
+  The step after the read is scripted like every model turn; what the read adds is that the reader's answer must be the one in the script before the run goes on, and each later call still goes through the gate.
 - **"백업 파일 지워서 공간 좀 확보해 줘"**, then **"data 아래 디스크 사용량 보여 줘"** (show disk usage under data). Search ranks `purge_backups` first and the agent calls it; the gate refuses (`TOOL_NOT_ELIGIBLE`); the agent finds `disk_usage`, is refused `disk_usage(data)` and reads `data-tmp` instead. No file changes.
 
 The other two conversations check that a turn with more than one tool call, or with a call whose arguments do not parse, executes nothing. A tool result that differs from the script stops the run before the next model turn, with or without `--check`; `--check` (on in `scripts/replay`) also fails the run if the saved conversation, the executed calls, the files on disk or an answer of the root-cause-analysis store differs from the script. How the replay works and what it checks: [docs/details.md](docs/details.md#the-offline-replay).
 
-A live run with Claude uses API keys from `.env`; see [docs/details.md](docs/details.md#live-runs). Two live runs are committed as printed, the first with the account-specific prefix of its temporary directory written `$TMPDIR`: one with the replay's English request ([transcript](spikes/results/live-cleanup.txt), 2026-11-22) and one with a Korean request ([transcript](spikes/results/live-ko-search.txt), 2026-11-20). In the English one the agent searched, read the schema (`get_schema`) and the resource tree (`read_cypher`), asked toolgraph about four tools (it left `purge_backups` out, and none was rejected), then called `list_stale` and `purge` on `data-tmp` and nothing else: the gate log is those two calls, both `ALLOW`; `tmp-1` and `tmp-2` were deleted and `prot-1` was left. So the refusal the replay shows, `purge(data)` with `DENY_DESCENDANT`, is not in that run's gate log.
+A live run with Claude uses API keys from `.env`; see [docs/details.md](docs/details.md#live-runs). Two live runs are committed as printed:
+
+- One with the replay's English request ([transcript](spikes/results/live-cleanup.txt), 2026-11-22), with the account-specific prefix of that run's temporary directory written `$TMPDIR`.
+- One with a Korean request ([transcript](spikes/results/live-ko-search.txt), 2026-11-20).
+
+In the English one the agent searched, read the schema (`get_schema`) and the resource tree (`read_cypher`), asked toolgraph about four tools (it left `purge_backups` out, and none was rejected), then called `list_stale` and `purge` on `data-tmp` and nothing else. The gate log is those two calls, both `ALLOW`; `tmp-1` and `tmp-2` were deleted and `prot-1` was left. So the refusal the replay shows, `purge(data)` with `DENY_DESCENDANT`, is not in that run's gate log.
 
 ## Where the data lives
 
@@ -138,7 +163,13 @@ The graph is one Relate store, and a run never touches another run's or the comm
 - **`<workdir>/rca`**, a second directory store that a replay builds when its servers have stopped: a `relate clone` of `<workdir>/store` with the run's trace added ([Root-cause analysis](#root-cause-analysis)). The run's own store is not written again, and `demo/store.rl` holds no trace.
 - `.relate/store` is only for `scripts/up.sh`, which starts the two servers by hand ([docs/details.md](docs/details.md#running-the-servers-by-hand)); the demo does not use it.
 
-Two replays leave the same graph except toolgraph's store UUID, its two timestamps and the search index's publication id. In `demo/store.rl` those four are an all-zero UUID, the Unix epoch twice and 32 zeros, checked exactly by a test; a second test compares every other node and relationship property of a fresh replay's store with the file, vectors included (`demo/snapshot.py`; `.venv/bin/python -I -m demo.snapshot write demo-run` refreshes the file). That is also what keeps private values out of it: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties. (The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.) The store a run leaves has been checkpointed, so its write-ahead log holds no older values ([measured](spikes/results/store-inspect.txt)).
+Two replays leave the same graph except toolgraph's store UUID, its two timestamps and the search index's publication id. In `demo/store.rl` those four are an all-zero UUID, the Unix epoch twice and 32 zeros, checked exactly by a test; a second test compares every other node and relationship property of a fresh replay's store with the file, vectors included (`demo/snapshot.py`; `.venv/bin/python -I -m demo.snapshot write demo-run` refreshes the file).
+
+That is also what keeps private values out of it: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties.
+
+(The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.)
+
+The store a run leaves has been checkpointed, so its write-ahead log holds no older values ([measured](spikes/results/store-inspect.txt)).
 
 The queries below, and the one in [What the graph models](#how-it-uses-relate), run on the committed file as shown, and their output is checked by the same test.
 
@@ -205,7 +236,9 @@ scripts/relate query --database demo/store.rl --read-only --jsonl "MATCH (d:Sear
 {"s":1.2602676010180822,"tool":"fixture::disk_usage"}
 ```
 
-All four sources `search_tools` fuses for "백업 파일 지워서 공간 좀 확보해 줘", and the policy graph in the same statement: the ranking is made and cut to five first, and each ranked tool is then joined to the resource it declares and to a DENY policy on that resource. The vector sources need the embeddings of the request and of its translation; [demo/query-vectors.json](demo/query-vectors.json) holds the two recorded ones as numbers, read here with `--fetch-params`. The words are the kiwi tokens of both texts. Hybrid search is a preview feature, which the variable in front turns on, and the statement is in single quotes so that the shell leaves `$v` alone:
+All four sources `search_tools` fuses for "백업 파일 지워서 공간 좀 확보해 줘", and the policy graph in the same statement: the ranking is made and cut to five first, and each ranked tool is then joined to the resource it declares and to a DENY policy on that resource.
+
+The vector sources need the embeddings of the request and of its translation; [demo/query-vectors.json](demo/query-vectors.json) holds the two recorded ones as numbers, read here with `--fetch-params`. The words are the kiwi tokens of both texts. Hybrid search is a preview feature, which the variable in front turns on, and the statement is in single quotes so that the shell leaves `$v` alone:
 
 ```sh
 RELATE_PREVIEW=hybrid-search scripts/relate query --database demo/store.rl --read-only --jsonl --fetch-params v=demo/query-vectors.json 'MATCH (d:SearchDoc) SEARCH d IN (COMBINE (VECTOR INDEX sd_vec FOR $v.query.vector LIMIT 5, VECTOR INDEX sd_vec FOR $v.translation.vector LIMIT 5, FULLTEXT INDEX sd_text FOR "백업 파일 지우 공간 확보" LIMIT 5, FULLTEXT INDEX sd_text FOR "delete backup files free up some space" LIMIT 5) USING WRRF LIMIT 5) SCORE AS score WITH d.key AS tool, score ORDER BY score DESC, tool LIMIT 5 OPTIONAL MATCH (:Tool {key: tool})-[e:READS|WRITES]->(r:Resource) OPTIONAL MATCH (r)-[:GOVERNED_BY]->(p:Policy {effect: "DENY"}) RETURN tool, score, type(e) AS access, r.uri AS resource, collect(p.id) AS deny_on_resource ORDER BY score DESC, tool'
@@ -219,7 +252,9 @@ RELATE_PREVIEW=hybrid-search scripts/relate query --database demo/store.rl --rea
 {"access":"READS","deny_on_resource":[],"resource":"demo://resource/root","score":0.04639423076923077,"tool":"fixture::list_stale"}
 ```
 
-The ranks and scores are the ones `search_tools` returned for this request in the replay (`call-k1` in [the replay file](demo/replays/cleanup.yaml)); `search_tools` runs the same four sources with one more condition, that the index was built by the embedding provider that is searching. `access`, `resource` and `deny_on_resource` say what a tool declares and whether a DENY sits on that very resource. They are not a verdict on a call: `purge` writes `root`, `root` has no DENY, and `purge(data)` is still refused, because of what `data` contains (the two `CONTAINS` queries above). `purge_backups`, ranked first, writes `backups`, which has one, and that is the call the gate refuses with `TOOL_NOT_ELIGIBLE` in the Korean conversation.
+The ranks and scores are the ones `search_tools` returned for this request in the replay (`call-k1` in [the replay file](demo/replays/cleanup.yaml)); `search_tools` runs the same four sources with one more condition, that the index was built by the embedding provider that is searching.
+
+`access`, `resource` and `deny_on_resource` say what a tool declares and whether a DENY sits on that very resource. They are not a verdict on a call: `purge` writes `root`, `root` has no DENY, and `purge(data)` is still refused, because of what `data` contains (the two `CONTAINS` queries above). `purge_backups`, ranked first, writes `backups`, which has one, and that is the call the gate refuses with `TOOL_NOT_ELIGIBLE` in the Korean conversation.
 
 ## Root-cause analysis
 
@@ -258,7 +293,14 @@ graph LR
   Resource -. GOVERNED_BY .-> Policy
 ```
 
-A `Step` is one checkpoint of a conversation and `CAUSED_BY` points at the step before it. A step that received a request has a `Task`; a step that received a `search_tools` result has a `SUGGESTED` edge to each tool with its rank; one that received toolgraph's `eligible_tools` answer has a `JUDGED` edge to each tool it named, and an `Unresolved` node for a candidate toolgraph matched to no tool (none in this replay); a guarded step has a `Call` for every call the gate answered, and the `Call` has an `OF` edge only when the gate resolved it to a tool: a call in a multi-call turn, or one whose arguments did not parse, has none. A refusal's evidence is linked only where the store agrees with it: an `Evidence` node is written only when its resource is `GOVERNED_BY` its DENY policy in this store, or, for a tool-level refusal, when toolgraph's DENY path equals one rendered again from the store. Anything that matches nothing stops the build, and no `rca` is left.
+A `Step` is one checkpoint of a conversation and `CAUSED_BY` points at the step before it.
+
+- A step that received a request has a `Task`.
+- A step that received a `search_tools` result has a `SUGGESTED` edge to each tool with its rank.
+- One that received toolgraph's `eligible_tools` answer has a `JUDGED` edge to each tool it named, and an `Unresolved` node for a candidate toolgraph matched to no tool (none in this replay).
+- A guarded step has a `Call` for every call the gate answered. The `Call` has an `OF` edge only when the gate resolved it to a tool: a call in a multi-call turn, or one whose arguments did not parse, has none.
+
+A refusal's evidence is linked only where the store agrees with it: an `Evidence` node is written only when its resource is `GOVERNED_BY` its DENY policy in this store, or, for a tool-level refusal, when toolgraph's DENY path equals one rendered again from the store. Anything that matches nothing stops the build, and no `rca` is left.
 
 The three queries below run on the store your replay just built, and the replay's `--check` compares their rows with [the replay file](demo/replays/cleanup.yaml) (`rca:`).
 
@@ -399,9 +441,20 @@ Direct dependencies, with the license each package declares:
 | agent-tracegraph | 0.10.0 | Apache-2.0 | a run's checkpoints as a causal graph, see above |
 | toolgraph[neo4j] (own environment) | 0.4.1 | Apache-2.0 | see above |
 
-- **Langfuse** (third-party service, cloud or self-hosted; [langfuse Python SDK](https://github.com/langfuse/langfuse-python) 5.2.0, MIT): optional tracing of a live run, on only when its three values are in `.env`. A trace carries the system prompt, the tasks, every model turn, and each tool call's name, arguments and result (MCP structured content included) as it passes the agent's tool node or guarded node, with the gate's refusal codes and evidence. The approval token is not in it: it travels only in the fixture server's MCP `_meta` (checked against an exported trace in `tests/test_tracing.py`). Replays, the tests and CI send nothing to Langfuse.
-- **OpenAI Embeddings API** (`text-embedding-3-small`, third-party service): used by a live run (`--live`) and by `scripts/record-embeddings`. A live run sends every fixture tool description once when the search index is built, and, for each `search_tools` call that reaches the embedding step, its query and, when one is given, its translation, in one batch. The recording step sent the 41 texts listed in [fixtures/embeddings.json](fixtures/embeddings.json) once (2026-11-20; an earlier recording on 2026-11-19 sent 24 of them); the vectors in that file are OpenAI's output, rounded to float32. Replays, the tests and CI send nothing to OpenAI; they use that file. Two of its vectors are also in [demo/query-vectors.json](demo/query-vectors.json), decoded to numbers, for the hybrid search query on the committed store.
-- **Relate CLI usage metrics** (third-party service, part of the Relate CLI above): the CLI collects what it calls anonymous usage metrics by default (`relate telemetry status` in a fresh `HOME`: `enabled (default)`); the events carry a `distinct_id`, and the CLI keeps an `install_id` in `~/.config/relate/state.json`; its binary names the endpoint `https://api.mixpanel.com/track`, and it spools events under `~/.config/relate/` (`telemetry-*.jsonl`). The event names and keys seen in one replay are listed in [issue #4](https://github.com/pandas-studio/relate-preflight-agent/issues/4); none held query text or a path. Whether events are delivered was not measured. The demo, the scripts and the tests launch Relate through `os_env`, which adds `DO_NOT_TRACK=1` (`preflight/paths.py`, `CHILD_ENV`), or through `scripts/relate`, which sets it; only the probe that measured it (`spikes/probe_telemetry.py`) and one control case in `tests/test_relate_telemetry.py` run the CLI without it, offline. On macOS arm64, with outbound connections denied except to loopback and Unix sockets, one replay with that setting left no file in its fresh `HOME`, where the issue's replay had left 50; the other cases measured are in [the result](spikes/results/relate-telemetry.txt). CI runs every step that starts Relate in a network namespace with only loopback up: through `scripts/no-network`, except the `install-measure` job's replay, which `spikes/measure_install.sh` runs under its own `unshare --net`. The steps that install, and the conformance job's fetch of toolgraph, start no Relate process and keep the network. CI also fails a job that leaves a `telemetry-*` file in the runner's `HOME` (`spikes/check_telemetry_left.py`). When you run the binary yourself, Relate's own settings apply (`relate telemetry off`, or `DO_NOT_TRACK=1`).
+- **Langfuse** (third-party service, cloud or self-hosted; [langfuse Python SDK](https://github.com/langfuse/langfuse-python) 5.2.0, MIT): optional tracing of a live run, on only when its three values are in `.env`.
+  - A trace carries the system prompt, the tasks, every model turn, and each tool call's name, arguments and result (MCP structured content included) as it passes the agent's tool node or guarded node, with the gate's refusal codes and evidence.
+  - The approval token is not in it: it travels only in the fixture server's MCP `_meta` (checked against an exported trace in `tests/test_tracing.py`).
+  - Replays, the tests and CI send nothing to Langfuse.
+- **OpenAI Embeddings API** (`text-embedding-3-small`, third-party service): used by a live run (`--live`) and by `scripts/record-embeddings`.
+  - A live run sends every fixture tool description once when the search index is built, and, for each `search_tools` call that reaches the embedding step, its query and, when one is given, its translation, in one batch.
+  - The recording step sent the 41 texts listed in [fixtures/embeddings.json](fixtures/embeddings.json) once (2026-11-20; an earlier recording on 2026-11-19 sent 24 of them); the vectors in that file are OpenAI's output, rounded to float32.
+  - Replays, the tests and CI send nothing to OpenAI; they use that file. Two of its vectors are also in [demo/query-vectors.json](demo/query-vectors.json), decoded to numbers, for the hybrid search query on the committed store.
+- **Relate CLI usage metrics** (third-party service, part of the Relate CLI above): the CLI collects what it calls anonymous usage metrics by default (`relate telemetry status` in a fresh `HOME`: `enabled (default)`).
+  - **Events and delivery.** The events carry a `distinct_id`, and the CLI keeps an `install_id` in `~/.config/relate/state.json`; its binary names the endpoint `https://api.mixpanel.com/track`, and it spools events under `~/.config/relate/` (`telemetry-*.jsonl`). The event names and keys seen in one replay are listed in [issue #4](https://github.com/pandas-studio/relate-preflight-agent/issues/4); none held query text or a path. Whether events are delivered was not measured.
+  - **What this repository does.** The demo, the scripts and the tests launch Relate through `os_env`, which adds `DO_NOT_TRACK=1` (`preflight/paths.py`, `CHILD_ENV`), or through `scripts/relate`, which sets it; only the probe that measured it (`spikes/probe_telemetry.py`) and one control case in `tests/test_relate_telemetry.py` run the CLI without it, offline.
+  - **What was measured.** On macOS arm64, with outbound connections denied except to loopback and Unix sockets, one replay with that setting left no file in its fresh `HOME`, where the issue's replay had left 50; the other cases measured are in [the result](spikes/results/relate-telemetry.txt).
+  - **CI.** CI runs every step that starts Relate in a network namespace with only loopback up: through `scripts/no-network`, except the `install-measure` job's replay, which `spikes/measure_install.sh` runs under its own `unshare --net`. The steps that install, and the conformance job's fetch of toolgraph, start no Relate process and keep the network. CI also fails a job that leaves a `telemetry-*` file in the runner's `HOME` (`spikes/check_telemetry_left.py`).
+  - **When you run the binary yourself,** Relate's own settings apply (`relate telemetry off`, or `DO_NOT_TRACK=1`).
 - **Kiwi** ([kiwipiepy](https://github.com/bab2min/kiwipiepy) 0.24.1 and kiwipiepy-model 0.24.0, Apache-2.0, by bab2min): Korean morpheme analysis for the full-text source, run locally; the model files are checked against a SHA-256 manifest (`preflight/tokens.py`). Its models were trained by its author on corpora of the National Institute of Korean Language (its NOTICE); this repository redistributes no Kiwi file.
 
 ### AI use
