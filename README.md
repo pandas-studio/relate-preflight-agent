@@ -165,7 +165,7 @@ The graph is one Relate store, and a run never touches another run's or the comm
 
 Two replays leave the same graph except toolgraph's store UUID, its two timestamps and the search index's publication id. In `demo/store.rl` those four are an all-zero UUID, the Unix epoch twice and 32 zeros, checked exactly by a test; a second test compares every other node and relationship property of a fresh replay's store with the file, vectors included (`demo/snapshot.py`; `.venv/bin/python -I -m demo.snapshot write demo-run` refreshes the file).
 
-Those two tests are also what keep private values out of `demo/store.rl`: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties.
+Those two tests are also what keep private values out of the graph in `demo/store.rl`: every run has its own server password, approval key and work directory, and CI runs on Linux under another user while the file was written on macOS, so a value derived from any of those would differ and fail the comparison (a password-derived value or a work directory path written into a replay's graph does, measured in the [devlog](docs/devlog.md)), and none of the four values a run draws is left among the file's node and relationship properties.
 
 The comparison covers those properties only; the bundle's own storage metadata, such as the names Relate gives its data files, is not compared.
 

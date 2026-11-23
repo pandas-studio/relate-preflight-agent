@@ -71,7 +71,7 @@ def test_replay_passes(tmp_path, monkeypatch, capsys):
     # The graph this run left is the committed one, but for the four run-drawn values
     # (README: Where the data lives). This run has its own password, approval key and
     # work directory, and in CI its own machine and user, so this is also the check
-    # that the file holds none of those (demo/snapshot.py).
+    # that the file's graph holds none of those (demo/snapshot.py).
     assert differences(graph_dump(tmp_path / "run" / "store"), graph_dump(SNAPSHOT)) == [], (
         "demo/store.rl is not what a replay leaves now; after a new scripts/replay --workdir DIR: "
         ".venv/bin/python -I -m demo.snapshot write DIR, then ... vectors (demo/snapshot.py)"

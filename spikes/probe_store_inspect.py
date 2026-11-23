@@ -15,7 +15,7 @@ Relate CLI and no server running:
    values next to it are the positive controls; these short strings stay
    readable in the parquet files).
 
-Whether the committed file can hold a run's password, approval key or paths is
+Whether the committed file's graph can hold a run's password, approval key or paths is
 not measured here: demo/snapshot.py explains why the replay test's comparison
 (tests/test_replay_e2e.py) and the fixed placeholders cover that.
 

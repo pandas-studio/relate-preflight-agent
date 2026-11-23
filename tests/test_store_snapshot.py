@@ -9,7 +9,7 @@ fixtures, so that a statement and its printed output cannot drift together.
 
 That a fresh replay leaves the same graph is checked in test_replay_e2e.py, on
 the replay that test already runs; demo/snapshot.py says why that comparison is
-also the check that the file holds no password, key or local path.
+also the check that the file's graph holds no password, key or local path.
 """
 
 from __future__ import annotations
