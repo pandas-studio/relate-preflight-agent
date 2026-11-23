@@ -29,10 +29,18 @@ there, and a suite run (not ``--fetch-only``) also its report. With ``--source``
 explicitly is refused, leave the flag out for it) it makes a new directory inside
 ``<work-dir>`` (``run-*``, printed) for its checkout, store and report, so nothing
 that was in ``<work-dir>`` is removed or overwritten; ``uv sync`` still uses the
-shared uv cache. Either way the git commands run without the variables git itself
-lists as repository-local (``git rev-parse --local-env-vars``: ``GIT_DIR``,
-``GIT_WORK_TREE``, ``GIT_INDEX_FILE`` and the rest), so a caller's setting cannot
-point them at another repository or working tree.
+shared uv cache.
+
+Either way ``git`` and ``uv`` get an environment built here, not the caller's: the
+operating-system keys of ``os_env()`` (``PATH``, ``HOME``, ``TMPDIR``, the locale, and
+``SYSTEMROOT`` and ``USERPROFILE`` if set), and then for
+git no global or system configuration and no template directory, for uv the caller's
+``UV_CACHE_DIR``, ``UV_PYTHON_INSTALL_DIR`` and ``UV_OFFLINE`` if set, no configuration
+file (the checkout's ``.python-version`` still applies) and the checkout's own
+``.venv`` as the project environment. A caller's ``GIT_DIR``, ``UV_PROJECT_ENVIRONMENT``,
+hooks path or ``uv.toml`` therefore cannot point them at another repository,
+environment or hook; nor does a proxy or certificate setting arrive, so the clone and
+the online ``uv sync`` need a direct connection.
 """
 
 from __future__ import annotations
@@ -72,17 +80,45 @@ def expected_failures() -> dict[str, str]:
     return out
 
 
-def git_env() -> dict[str, str]:
-    """This environment without the variables git lists as repository-local.
+# What a caller may pass on to uv: where its cache and its managed Pythons are, and
+# whether it may use the network (CI's offline suite step sets all three).
+UV_ENV_KEYS = ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE")
 
-    A caller's ``GIT_DIR`` or ``GIT_WORK_TREE`` (set inside a git hook, say) would
-    otherwise make ``git -C <checkout>`` read or patch another repository. The list
-    comes from git itself, which prints it whatever those variables hold.
+
+def git_env() -> dict[str, str]:
+    """``os_env()``, with no global or system git configuration and no template.
+
+    None of the caller's git variables arrive (a ``GIT_DIR`` set inside a git hook
+    would make ``git -C <checkout>`` read or patch another repository), and with
+    ``HOME`` still passed on, neither does the user's configuration: a global
+    ``core.hooksPath`` or ``init.templateDir`` would run its hooks in the clone.
     """
-    names = subprocess.run(
-        ["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True
-    ).stdout.split()
-    return {k: v for k, v in os.environ.items() if k not in names}
+    return os_env() | {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TEMPLATE_DIR": "",
+    }
+
+
+def uv_env(src: Path) -> dict[str, str]:
+    """``os_env()``, the caller's ``UV_ENV_KEYS``, no uv configuration file, ``src``'s own .venv.
+
+    An inherited ``UV_PROJECT_ENVIRONMENT`` would make ``uv sync`` change that
+    environment instead of the checkout's, so it is set here. ``UV_CONFIG_FILE`` keeps
+    a ``uv.toml`` of the user's or of a directory above the checkout from being read;
+    ``UV_NO_CONFIG`` would do that too but also ignores the checkout's
+    ``.python-version``.
+    """
+    passed = {k: os.environ[k] for k in UV_ENV_KEYS if k in os.environ}
+    return (
+        os_env()
+        | passed
+        | {
+            "UV_CONFIG_FILE": os.devnull,
+            # absolute: uv resolves a relative value against the project, not the cwd
+            "UV_PROJECT_ENVIRONMENT": str(src.absolute() / ".venv"),
+        }
+    )
 
 
 def checkout(work: Path, source: str = TOOLGRAPH_REPO) -> Path:
@@ -119,7 +155,7 @@ def checkout(work: Path, source: str = TOOLGRAPH_REPO) -> Path:
     if head != COMMIT:
         sys.exit(f"{TAG} is {head}, expected {COMMIT}")
     sh(["git", "-C", str(src), "apply", str(REPO / "conformance" / "bolt-stub.patch")], env=env)
-    sh(["uv", "sync", "--frozen", "--quiet", "--project", str(src)])
+    sh(["uv", "sync", "--frozen", "--quiet", "--project", str(src)], env=uv_env(src))
     return src
 
 
