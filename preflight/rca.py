@@ -48,6 +48,7 @@ from demo.agent import READ_TOOLS
 from demo.replay import canon
 from fixtures.server import SERVER_NAME
 from preflight.paths import RELATE_BIN, os_env
+from preflight.resources import uri
 
 #: Explicit hop bound of every variable-length pattern here, and the bound ``relate query``
 #: is given: the demo servers refuse explicit bounds above 32 (--max-traversal-depth).
@@ -73,6 +74,7 @@ RELATIONSHIPS = (
     "JUDGED_UNRESOLVED",
     "MADE",
     "OF",
+    "TARGETS",
     "BLOCKED_BY",
     "AT",
     "UNDER",
@@ -219,18 +221,18 @@ def tool_json(message: ToolMessage) -> Any:
         raise RcaError(f"{message.name} result {message.tool_call_id} is not JSON") from exc
 
 
-def call_names(messages: list) -> dict[str, str]:
-    """Each tool call id the model wrote, parsed or not, with the name it called."""
-    names: dict[str, str] = {}
+def model_calls(messages: list) -> dict[str, dict]:
+    """Each tool call id the model wrote, parsed or not, with its recorded name and arguments."""
+    calls: dict[str, dict] = {}
     for m in messages:
         if isinstance(m, AIMessage):
             for c in [*m.tool_calls, *m.invalid_tool_calls]:
                 if not c.get("id"):
                     continue
-                if c["id"] in names:
+                if c["id"] in calls:
                     raise RcaError(f"tool call id {c['id']} is used by two calls")
-                names[c["id"]] = c.get("name")
-    return names
+                calls[c["id"]] = c
+    return calls
 
 
 # --- the policy graph ---
@@ -280,6 +282,7 @@ class PolicyGraph:
     tools: set[str]
     governed: set[tuple[str, str]]  # (resource uri, DENY policy id)
     paths: dict[tuple[str, str], list[tuple[str | None, str]]]  # (tool key, path) -> pairs
+    resources: set[str]
 
 
 def deny_paths(store: Path) -> dict[tuple[str, str], list[tuple[str | None, str]]]:
@@ -327,7 +330,8 @@ def policy_graph(store: Path) -> PolicyGraph:
             "RETURN r.uri AS at, p.id AS policy",
         )
     }
-    return PolicyGraph(tools=tools, governed=governed, paths=deny_paths(store))
+    resources = {r["uri"] for r in _query(store, "MATCH (r:Resource) RETURN r.uri AS uri")}
+    return PolicyGraph(tools, governed, deny_paths(store), resources)
 
 
 def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]:
@@ -379,6 +383,47 @@ def link_evidence(row: dict, graph: PolicyGraph) -> list[tuple[str | None, str]]
 # --- the document one thread loads ---
 
 
+def argument_targets(row: dict, call: dict, graph: PolicyGraph) -> list[dict]:
+    """The resources the gate validated the call's arguments as, from its gate-log row.
+
+    The gate records them on an ALLOW and on a containment refusal only, one per argument;
+    a row written before it recorded them has no ``targets`` and gets no edge. Each must
+    be the model's own argument and name a resource in the store.
+    """
+    cid = row["tool_call_id"]
+    if "targets" not in row:
+        return []
+    targets, args = row["targets"], call.get("args")
+    if not isinstance(targets, list):
+        raise RcaError(f"{cid}: the gate-log row's targets are not a list")
+    validated = row["tool"] is not None and (
+        row["executed"] is True or row["code"] in {"DENY_ANCESTOR", "DENY_DESCENDANT"}
+    )
+    if not validated:
+        if targets:
+            raise RcaError(f"{cid}: targets on a row whose arguments the gate did not validate")
+        return []
+    if not isinstance(args, dict):
+        raise RcaError(f"{cid}: a validated call has no argument object")
+    out = []
+    for t in targets:
+        if (
+            not isinstance(t, dict)
+            or set(t) != {"param", "id"}
+            or not isinstance(t["param"], str)
+            or not isinstance(t["id"], str)
+            or t["param"] not in args
+            or args[t["param"]] != t["id"]
+        ):
+            raise RcaError(f"{cid}: a recorded target is not the call's argument")
+        if uri(t["id"]) not in graph.resources:
+            raise RcaError(f"{cid}: target {t['param']} names no resource in the store")
+        out.append({"param": t["param"], "uri": uri(t["id"])})
+    if sorted(t["param"] for t in targets) != sorted(args):
+        raise RcaError(f"{cid}: the recorded targets are not one per argument of the call")
+    return out
+
+
 def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGraph) -> dict:
     """The rows one thread loads, every reference checked against the trace or the store."""
     steps = trace["steps"]
@@ -387,7 +432,7 @@ def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGra
     ids = {s["step_id"] for s in steps}
     if ids != set(added):
         raise RcaError(f"{thread}: tracegraph's steps are not the thread's checkpoints")
-    names = call_names([m for a in added.values() for m in a.messages])
+    calls = model_calls([m for a in added.values() for m in a.messages])
     doc: dict = {
         "run": thread,
         "trace_id": trace["trace"]["trace_id"],
@@ -470,21 +515,23 @@ def document(thread: str, trace: dict, added: dict[str, Added], graph: PolicyGra
                     )
         for row in added[sid].gate_log:
             cid = row["tool_call_id"]
-            if cid not in names:
+            if cid not in calls:
                 raise RcaError(f"{thread}: gate-log row {cid} answers no call the model wrote")
+            name = calls[cid]["name"]
             if row["tool"] is None:
                 if row["code"] not in UNKEYED:
                     raise RcaError(f"{thread}: gate-log row {cid} ({row['code']}) names no tool")
-            elif tool(row["tool"], f"call {cid}") != f"{SERVER_NAME}::{names[cid]}":
+            elif tool(row["tool"], f"call {cid}") != f"{SERVER_NAME}::{name}":
                 raise RcaError(
                     f"{thread}: gate-log row {cid} is for {row['tool']!r}, but the model "
-                    f"called {names[cid]!r}"
+                    f"called {name!r}"
                 )
             doc["calls"].append(
                 {
                     "step_id": sid,
                     "tool_call_id": cid,
-                    "name": names[cid],
+                    "name": name,
+                    "targets": argument_targets(row, calls[cid], graph),
                     "tool": row["tool"],
                     "code": row["code"],
                     "executed": row["executed"],
@@ -517,6 +564,7 @@ def expected_counts(docs: list[dict]) -> dict[str, int]:
         c["Call"] += len(d["calls"])
         c["MADE"] += len(d["calls"])
         c["OF"] += sum(1 for x in d["calls"] if x["tool"] is not None)
+        c["TARGETS"] += sum(len(x.get("targets", [])) for x in d["calls"])
         n = sum(len(x["evidence"]) for x in d["calls"])
         c["Evidence"] += n
         c["BLOCKED_BY"] += n
@@ -572,6 +620,13 @@ FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END |
   FOREACH (ev IN c.evidence |
     CREATE (call)-[:BLOCKED_BY]->(x:Evidence {at: ev.at, policy: ev.policy})))
 WITH count(*) AS calls
+UNWIND $doc.calls AS c
+UNWIND c.targets AS target
+MATCH (:Run {thread_id: $doc.run})<-[:IN_RUN]-(:Step {step_id: c.step_id})
+      -[:MADE]->(call:Call {tool_call_id: c.tool_call_id})
+MATCH (r:Resource {uri: target.uri})
+CREATE (call)-[:TARGETS {param: target.param}]->(r)
+WITH count(*) AS targets
 MATCH (:Run {thread_id: $doc.run})<-[:IN_RUN]-(:Step)-[:MADE]->(:Call)-[:BLOCKED_BY]->(x:Evidence)
 WHERE NOT (x)-[:UNDER]->()
 OPTIONAL MATCH (p:Policy {id: x.policy})

@@ -286,6 +286,7 @@ graph LR
   Step -- JUDGED_UNRESOLVED --> Unresolved
   Step -- MADE --> Call
   Call -- OF --> Tool
+  Call -- "TARGETS {param}" --> Resource
   Call -- BLOCKED_BY --> Evidence
   Evidence -- AT --> Resource
   Evidence -- UNDER --> Policy
@@ -361,15 +362,16 @@ graph TD
   n0 -- "BLOCKED_BY" --> n1
   n2["Tool fixture::purge"]
   n0 -- "OF" --> n2
-  n3["Resource demo://resource/data-protected"]
-  n1 -- "AT" --> n3
-  n4["Policy protected-deny DENY"]
-  n1 -- "UNDER" --> n4
-  n5["Resource demo://resource/data"]
-  n5 -. "CONTAINS" .-> n3
-  n3 -. "GOVERNED_BY" .-> n4
+  n3["Resource demo://resource/data"]
+  n0 -- "TARGETS" --> n3
+  n4["Resource demo://resource/data-protected"]
+  n1 -- "AT" --> n4
+  n5["Policy protected-deny DENY"]
+  n1 -- "UNDER" --> n5
+  n3 -. "CONTAINS" .-> n4
+  n4 -. "GOVERNED_BY" .-> n5
   n6["Resource demo://resource/root"]
-  n6 -. "CONTAINS" .-> n5
+  n6 -. "CONTAINS" .-> n3
   n2 -. "WRITES" .-> n6
   n7["step 0"]
   n8["Task Clean up the stale temp files under data."]
@@ -395,7 +397,7 @@ graph TD
   n16 -- "MADE" --> n0
 ```
 
-The call's argument was `data` (`scope_id=data` in [the replay file](demo/replays/cleanup.yaml) and in the run's printed conversation), the resource between `root` and `data-protected`. The graph does not say so: a `Call` node holds the call's id, its name, the gate's code and whether it ran, not the arguments.
+The `TARGETS` edge records the verified `scope_id` argument and points directly to `data`. Follow `CONTAINS` to `data-protected` and `GOVERNED_BY` to the policy. The later successful `purge` in this thread points to `data-tmp`. Calls refused before argument validation and tools without resource arguments have no such edge.
 
 The command prints that picture as mermaid text from one read-only query. It draws each of this replay's three policy refusals: the thread and the call id are the `thread` and `call` columns of the first query, so `ko-search call-k5` is the refused `disk_usage(data)`. On another run it draws a refusal only when every text in it is one mermaid shows as it is, and says why not otherwise ([the conditions](docs/details.md#root-cause-analysis)).
 

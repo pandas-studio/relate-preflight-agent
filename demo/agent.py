@@ -17,8 +17,9 @@ calls lack an id or share one raises ``UnanswerableTurn`` and the run stops.
 (``fixture::<name>``), asks the gate, rechecks the toolgraph generation, and
 only then calls the fixture server through the one ``ClientSession`` with the
 approval token in ``_meta``. The token never enters the state: the
-checkpoint keeps the ToolMessage and a ``gate_log`` row with the code and
-evidence. A refusal, from the gate or the server, is a ToolMessage with
+checkpoint keeps the ToolMessage and a ``gate_log`` row with the code, the
+evidence and the resource arguments the gate validated (``targets``). A
+refusal, from the gate or the server, is a ToolMessage with
 ``status="error"`` whose JSON content carries ``code``, ``detail`` and
 ``evidence``, so the model can read why.
 """
@@ -125,7 +126,9 @@ def _refusal(call: dict, verdict: Verdict) -> ToolMessage:
     return _tool_message(call, verdict.public(), ok=False)
 
 
-def _log_row(call: dict, key: str | None, code: str, evidence=(), executed=False) -> dict:
+def _log_row(
+    call: dict, key: str | None, code: str, evidence=(), executed=False, targets=()
+) -> dict:
     return {
         "tool_call_id": call["id"],
         "tool": key,
@@ -133,6 +136,7 @@ def _log_row(call: dict, key: str | None, code: str, evidence=(), executed=False
         "code": code,
         "evidence": list(evidence),
         "executed": executed,
+        "targets": list(targets),
     }
 
 
@@ -173,7 +177,8 @@ class Guarded:
         if verdict.allow:
             verdict = await self.gate.recheck(key, verdict)
         if not verdict.allow:
-            return _refusal(call, verdict), _log_row(call, key, verdict.code, verdict.evidence)
+            row = _log_row(call, key, verdict.code, verdict.evidence, targets=verdict.targets)
+            return _refusal(call, verdict), row
         if self.on_token is not None:
             self.on_token(verdict.token)
         result = await self.session.call_tool(
@@ -187,9 +192,11 @@ class Guarded:
             except (ValueError, KeyError, TypeError):
                 code, detail = "SERVER_ERROR", text[:500]
             body = {"allow": False, "code": code, "detail": detail, "evidence": []}
-            return _tool_message(call, body, ok=False), _log_row(call, key, code, executed=True)
+            row = _log_row(call, key, code, executed=True, targets=verdict.targets)
+            return _tool_message(call, body, ok=False), row
         body = {"allow": True, "code": "ALLOW", "result": result.structuredContent}
-        return _tool_message(call, body, ok=True), _log_row(call, key, "ALLOW", executed=True)
+        row = _log_row(call, key, "ALLOW", executed=True, targets=verdict.targets)
+        return _tool_message(call, body, ok=True), row
 
 
 def build_graph(model, read_tools, guarded: Guarded, checkpointer, system_prompt=SYSTEM_PROMPT):

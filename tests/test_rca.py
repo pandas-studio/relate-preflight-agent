@@ -36,13 +36,13 @@ from preflight.rca import (
     _write,
     attribute,
     build,
-    call_names,
     counts,
     deny_paths,
     document,
     expected_counts,
     ingest,
     link_evidence,
+    model_calls,
     rename_noreplace,
     run_queries,
     shown_unchanged,
@@ -58,6 +58,7 @@ GRAPH = PolicyGraph(
         ("demo://resource/data-protected", "protected-deny"),
         ("demo://resource/backups", "backups-deny"),
     },
+    resources={"demo://resource/tmp-1"},
     paths={("fixture::purge_backups", PATH): [("demo://resource/backups", "backups-deny")]},
 )
 
@@ -77,12 +78,14 @@ def row(cid, code="ALLOW", tool="fixture::archive", evidence=()):
         "code": code,
         "evidence": list(evidence),
         "executed": code == "ALLOW",
-        "args": {},
+        "args": {"item_id": "tmp-1"},
     }
 
 
 H = HumanMessage("t", id="h")
-A = AIMessage("", id="a", tool_calls=[{"id": "c1", "name": "archive", "args": {}}])
+A = AIMessage(
+    "", id="a", tool_calls=[{"id": "c1", "name": "archive", "args": {"item_id": "tmp-1"}}]
+)
 T = ToolMessage("{}", tool_call_id="c1", id="r", name="archive")
 A2 = AIMessage("", id="a2", tool_calls=[{"id": "c1", "name": "archive", "args": {}}])
 T2 = ToolMessage("{}", tool_call_id="c1", id="r2", name="archive")
@@ -338,9 +341,9 @@ def test_link_evidence_matches_pairs_and_paths():
 
 def test_call_names_refuses_a_reused_call_id():
     later = AIMessage("", id="b", tool_calls=[{"id": "c1", "name": "search_tools", "args": {}}])
-    assert call_names([A]) == {"c1": "archive"}
+    assert model_calls([A]) == {"c1": A.tool_calls[0]}
     with pytest.raises(RcaError, match="two calls"):
-        call_names([A, later])
+        model_calls([A, later])
 
 
 @pytest.mark.parametrize(
@@ -488,9 +491,8 @@ def test_document_checks_every_reference():
         {"candidate": "x", "tool_key": None, "reason": None},
     ):
         with pytest.raises(RcaError, match="e1 has a rejected row that is not toolgraph's"):
-            document(
-                "t", trace("1", "2", "3"), answers | {"3": Added([judged(not_toolgraphs)])}, GRAPH
-            )
+            bad = answers | {"3": Added([judged(not_toolgraphs)])}
+            document("t", trace("1", "2", "3"), bad, GRAPH)
     ambiguous = {"candidate": "purge", "tool_key": None, "reason": "AMBIGUOUS_TOOL"}
     kept = document("t", trace("1", "2", "3"), answers | {"3": Added([judged(ambiguous)])}, GRAPH)
     assert [u["reason"] for u in kept["unresolved"]] == ["AMBIGUOUS_TOOL"]
@@ -571,6 +573,7 @@ def test_build_writes_what_the_documents_say(run):
         "JUDGED_UNRESOLVED": 0,
         "MADE": 12,
         "OF": 7,
+        "TARGETS": 6,
         "BLOCKED_BY": 3,
         "AT": 3,
         "UNDER": 3,
@@ -809,6 +812,7 @@ PICTURES = {
             "Evidence demo://resource/data-protected protected-deny",
         ),
         ("Call call-c4 purge DENY_DESCENDANT", "OF", "Tool fixture::purge"),
+        ("Call call-c4 purge DENY_DESCENDANT", "TARGETS", "Resource demo://resource/data"),
         *_PROTECTED,
         ("Tool fixture::purge", "WRITES", "Resource demo://resource/root"),
         ("step 0", "ASKED", "Task Clean up the stale temp files under data."),
@@ -855,6 +859,7 @@ PICTURES = {
             "Evidence demo://resource/data-protected protected-deny",
         ),
         ("Call call-k5 disk_usage DENY_DESCENDANT", "OF", "Tool fixture::disk_usage"),
+        ("Call call-k5 disk_usage DENY_DESCENDANT", "TARGETS", "Resource demo://resource/data"),
         *_PROTECTED,
         ("Tool fixture::disk_usage", "READS", "Resource demo://resource/root"),
         ("step 10 agent", "CAUSED_BY", "step 9 tools"),
@@ -1697,6 +1702,54 @@ def test_rename_noreplace_without_the_operation_renames_nothing(tmp_path, monkey
     assert e.value.errno == errno.ENOSYS and src.is_dir() and not dst.exists()
 
 
+def test_targets_come_from_the_gate_log_and_must_be_the_calls_arguments():
+    def targets(value, logged, code="ALLOW"):
+        call = AIMessage(
+            "", tool_calls=[{"id": "c1", "name": "archive", "args": {"item_id": value}}]
+        )
+        logged_row = row("c1", code) | {"targets": logged}
+        added = {"1": Added([call]), "2": Added([T], [logged_row])}
+        return document("t", trace("1", "2"), added, GRAPH)["calls"][0]["targets"]
+
+    tmp = [{"param": "item_id", "id": "tmp-1"}]
+    assert targets("tmp-1", tmp) == [{"param": "item_id", "uri": "demo://resource/tmp-1"}]
+    with pytest.raises(RcaError, match="not the call's argument"):
+        targets("tmp-2", tmp)
+    with pytest.raises(RcaError, match="not the call's argument"):
+        targets("tmp-1", [{"param": "scope_id", "id": "tmp-1"}])
+    with pytest.raises(RcaError, match="not the call's argument"):
+        targets("tmp-1", [{"param": "item_id", "id": "tmp-1", "extra": 1}])
+    with pytest.raises(RcaError, match="names no resource in the store"):
+        targets("tmp-2", [{"param": "item_id", "id": "tmp-2"}])
+    with pytest.raises(RcaError, match="did not validate"):
+        targets("tmp-1", tmp, code="UNKNOWN_ID")
+    with pytest.raises(RcaError, match="not a list"):
+        targets("tmp-1", {"item_id": "tmp-1"})
+    with pytest.raises(RcaError, match="one per argument"):
+        targets("tmp-1", [])
+    with pytest.raises(RcaError, match="one per argument"):
+        targets("tmp-1", tmp + tmp)
+    with pytest.raises(RcaError, match="not the call's argument"):
+        targets("tmp-1", [{"param": ["item_id"], "id": "tmp-1"}])
+
+
+def test_targets_need_a_row_that_really_executed():
+    call = AIMessage("", tool_calls=[{"id": "c1", "name": "archive", "args": {"item_id": "tmp-1"}}])
+    early = row("c1", "TOOL_NOT_ELIGIBLE") | {
+        "executed": "false",
+        "targets": [{"param": "item_id", "id": "tmp-1"}],
+    }
+    added = {"1": Added([call]), "2": Added([T], [early])}
+    with pytest.raises(RcaError, match="did not validate"):
+        document("t", trace("1", "2"), added, GRAPH)
+
+
+def test_a_row_written_before_the_gate_recorded_targets_gets_no_edge():
+    added = {"1": Added([A]), "2": Added([T], [row("c1")])}
+    assert "targets" not in row("c1")
+    assert document("t", trace("1", "2"), added, GRAPH)["calls"][0]["targets"] == []
+
+
 @pytest.mark.relate
 def test_two_threads_with_the_same_step_and_call_ids_load_apart(tmp_path):
     """Checkpoint and call ids are the thread's own: each load reaches only its run's
@@ -1734,6 +1787,7 @@ def test_two_threads_with_the_same_step_and_call_ids_load_apart(tmp_path):
                     "code": code,
                     "executed": code == "ALLOW",
                     "evidence": evidence,
+                    "targets": [{"param": "scope_id", "uri": f"demo://resource/{scope}"}],
                 }
             ],
         }
@@ -1747,11 +1801,11 @@ def test_two_threads_with_the_same_step_and_call_ids_load_apart(tmp_path):
     assert counts(store) == expected_counts(docs)
     rows = _query(
         store,
-        "MATCH (run:Run)<-[:IN_RUN]-(:Step)-[:MADE]->(c:Call) "
+        "MATCH (run:Run)<-[:IN_RUN]-(:Step)-[:MADE]->(c:Call)-[t:TARGETS]->(r:Resource) "
         "OPTIONAL MATCH (c)-[:BLOCKED_BY]->(x:Evidence)-[:UNDER]->(p:Policy) "
-        "RETURN run.thread_id AS run, c.code AS code, collect(p.id) AS policies ORDER BY run",
+        "RETURN run.thread_id AS run, r.uri AS target, collect(p.id) AS policies ORDER BY run",
     )
     assert rows == [
-        {"run": "a", "code": "DENY_DESCENDANT", "policies": ["protected-deny"]},
-        {"run": "b", "code": "ALLOW", "policies": []},
+        {"run": "a", "target": "demo://resource/data", "policies": ["protected-deny"]},
+        {"run": "b", "target": "demo://resource/data-tmp", "policies": []},
     ]

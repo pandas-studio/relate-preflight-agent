@@ -210,6 +210,7 @@ def test_descendant_deny_only_for_recursive_params():
     assert single.code == "ALLOW"
     recursive = run(gate(graph=FakeGraph(facts)).check("fixture::purge", {"scope_id": "data"}))
     assert (recursive.code, recursive.evidence) == ("DENY_DESCENDANT", below)
+    assert recursive.targets == ({"param": "scope_id", "id": "data"},)
 
 
 def test_ancestor_deny_wins_over_descendant():
@@ -221,6 +222,7 @@ def test_ancestor_deny_wins_over_descendant():
         )
     )
     assert (v.code, v.evidence) == ("DENY_ANCESTOR", up)
+    assert v.targets == ({"param": "scope_id", "id": "data"},)
 
 
 def test_allow_token_is_bound_to_the_exact_call():
@@ -247,7 +249,7 @@ def test_recheck_refuses_a_moved_generation():
 def test_tool_level_runs_before_bindings_and_arguments():
     tl = FakeToolLevel(resp=answer(eligible=[]))
     v = run(gate(tl).check(ARCHIVE, {"bogus": 1}))
-    assert v.code == "TOOL_NOT_ELIGIBLE" and tl.calls == 1
+    assert v.code == "TOOL_NOT_ELIGIBLE" and tl.calls == 1 and v.targets == ()
 
 
 def test_arguments_are_snapshotted_before_any_read():
@@ -263,6 +265,7 @@ def test_arguments_are_snapshotted_before_any_read():
     v = run(gate(graph=Mutating()).check(ARCHIVE, caller_args))
     assert v.code == "ALLOW"
     assert caller_args == {"item_id": "prot-1"}
+    assert v.targets == ({"param": "item_id", "id": "tmp-1"},)  # the snapshot, as the token
     with pytest.raises(approval.ApprovalError):
         approval.verify(KEY, v.token, tool=ARCHIVE, args=caller_args, table_digest=TABLE.digest)
     assert approval.verify(
@@ -280,6 +283,7 @@ def test_no_args_tool_reads_its_fixed_target_recursively():
 
     v = run(gate(graph=Recording()).check("fixture::purge_backups", {}))
     assert seen == ["backups"] and v.code == "DENY_DESCENDANT"
+    assert v.targets == ()  # a fixed target is not an argument
 
 
 def test_null_evidence_from_the_store_refuses():

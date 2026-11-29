@@ -38,7 +38,7 @@ import asyncio
 import copy
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from preflight import approval
@@ -85,6 +85,9 @@ class Verdict:
     evidence: tuple[dict, ...] = ()
     token: str | None = field(default=None, repr=False)
     graph_generation: int | None = None
+    #: The resource arguments the gate validated, ``{param, id}`` in parameter order, on an
+    #: ALLOW and a containment refusal only. Not part of ``public()``: the gate log keeps it.
+    targets: tuple[dict, ...] = ()
 
     def public(self) -> dict:
         """What the agent and the checkpoint may see: never the token."""
@@ -230,6 +233,7 @@ class Gate:
         problem = check_arguments({p: b.target_kind for p, b in spec.items()}, args, self.table)
         if problem:
             return refuse(*problem)
+        validated = tuple({"param": param, "id": args[param]} for param in sorted(spec))
         targets = [(param, args[param], spec[param].recursive) for param in sorted(spec)]
         if tool_key in self.bindings.fixed:
             targets.append(("target", self.bindings.fixed[tool_key], True))
@@ -245,14 +249,20 @@ class Gate:
                     "the graph's containment does not match the resource table; rerun the pipeline",
                 )
             if facts.ancestors:
-                return refuse(
-                    "DENY_ANCESTOR", f"{param}={rid} is under a DENY policy", facts.ancestors
+                return replace(
+                    refuse(
+                        "DENY_ANCESTOR", f"{param}={rid} is under a DENY policy", facts.ancestors
+                    ),
+                    targets=validated,
                 )
             if recursive and facts.descendants:
-                return refuse(
-                    "DENY_DESCENDANT",
-                    f"{param}={rid} contains resources under a DENY policy",
-                    facts.descendants,
+                return replace(
+                    refuse(
+                        "DENY_DESCENDANT",
+                        f"{param}={rid} contains resources under a DENY policy",
+                        facts.descendants,
+                    ),
+                    targets=validated,
                 )
         now = self.clock() if self.clock else None
         token = approval.issue(
@@ -263,7 +273,7 @@ class Gate:
             graph_generation=generation,
             now=now,
         )
-        return Verdict(True, "ALLOW", "", (), token, generation)
+        return Verdict(True, "ALLOW", "", (), token, generation, validated)
 
     async def recheck(self, tool_key: str, verdict: Verdict) -> Verdict:
         """Right before execution: the same tool still eligible at the same generation."""

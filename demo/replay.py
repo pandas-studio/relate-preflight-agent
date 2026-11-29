@@ -381,6 +381,8 @@ def expected_gate_log(thread: Thread) -> list[dict]:
     guarded node. Its row carries the body's code and evidence; the
     call executed when the gate allowed it (the fixture server answered,
     successfully or not), i.e. when the code is not one the gate refuses with.
+    A call that executed or that a containment policy refused had its arguments
+    validated, so its row names each of them as a target, in parameter order.
     """
     contents = {r["tool_call_id"]: r["content"] for s in thread.steps for r in s.expect}
     rows = []
@@ -395,6 +397,10 @@ def expected_gate_log(thread: Thread) -> list[dict]:
             fixture = not invalid and call["name"] in FIXTURE_TOOLS
             key = f"{SERVER_NAME}::{call['name']}" if fixture else None
             code = body["code"]
+            executed = code not in GATE_REFUSALS
+            validated = key is not None and not multi
+            validated &= executed or code in {"DENY_ANCESTOR", "DENY_DESCENDANT"}
+            args = call["args"] if validated else {}
             rows.append(
                 {
                     "tool_call_id": call["id"],
@@ -402,7 +408,8 @@ def expected_gate_log(thread: Thread) -> list[dict]:
                     "args": call["args"],
                     "code": code,
                     "evidence": body.get("evidence", []),
-                    "executed": code not in GATE_REFUSALS,
+                    "executed": executed,
+                    "targets": [{"param": k, "id": args[k]} for k in sorted(args)],
                 }
             )
     return rows
