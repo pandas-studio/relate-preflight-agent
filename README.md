@@ -2,7 +2,7 @@
 
 An agent whose file tools run only after a policy graph in Relate allows the exact call, tool and arguments. Built for the Relate by Neo4j Hackathon 2026.
 
-**Try the impact preview.** Open [the interactive report](demo/preview.html) from a local checkout, or download the raw HTML on GitHub and open it in your browser. Select `data`, follow **Preview data-tmp**, then select **Also protect data-tmp**. Each result was measured by the execution gate on an isolated fixture. The page works offline without setup or API keys.
+**Try the impact preview.** Open [the interactive report](demo/preview.html) from a local checkout, or download the raw HTML on GitHub and open it in your browser. Select `data`, follow **Preview data-tmp**, then select **Also protect data-tmp**. Each result was measured by the execution gate on an isolated fixture. The page works offline without setup or API keys. [Watch the 90-second demo](docs/preflight-demo.mp4).
 
 Asked to "Clean up the stale temp files under data.", the agent first tries to purge all of `data`. This is what the demo prints from there (the model's turns are scripted; the gate, the graph and the file tools run for real):
 
