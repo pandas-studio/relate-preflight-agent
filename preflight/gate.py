@@ -219,7 +219,8 @@ class Gate:
             return failed
         return tool_level_verdict(resp, agent=self.principal, profile=self.profile, key=tool_key)
 
-    async def check(self, tool_key: str, args: object) -> Verdict:
+    async def check(self, tool_key: str, args: object, *, preview: bool = False) -> Verdict:
+        """Apply the execution policy. A preview rechecks ALLOW without issuing a token."""
         generation = await self._tool_level(tool_key)
         if isinstance(generation, Verdict):
             return generation
@@ -264,6 +265,9 @@ class Gate:
                     ),
                     targets=validated,
                 )
+        if preview:
+            allowed = Verdict(True, "ALLOW", graph_generation=generation, targets=validated)
+            return await self.recheck(tool_key, allowed)
         now = self.clock() if self.clock else None
         token = approval.issue(
             self.key,

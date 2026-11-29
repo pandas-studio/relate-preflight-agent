@@ -30,3 +30,6 @@ dist/
 .memtomem/.staging/
 # a replay run kept for inspection (README: scripts/replay --workdir demo-run)
 demo-run/
+
+# Local output of scripts/preview
+/impact-preview.html

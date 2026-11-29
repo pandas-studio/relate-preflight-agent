@@ -93,7 +93,7 @@ def prepare_graph(
         run_tg(["reset", "--yes"], env, workdir)
     run_tg(["init-schema"], env, workdir)
     run_tg(["crawl", "--servers", str(servers)], env, workdir)
-    run_tg(["ingest-manifest", "--governance", str(governance)], env, workdir)
+    run_tg(["ingest-manifest", "--governance", str(Path(governance).resolve())], env, workdir)
     with driver.session() as session:
         summary = write_containment(session, table)
     return Prepared(summary, index_tools(driver, tokenizer, embeddings))

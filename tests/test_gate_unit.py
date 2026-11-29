@@ -322,3 +322,12 @@ def test_split_turn():
     verdicts = split_turn([{"name": "a"}, {"name": "b"}])
     assert [v.code for v in verdicts] == ["MULTI_CALL", "MULTI_CALL"]
     assert not any(v.allow for v in verdicts)
+
+
+def test_preview_rechecks_an_allowed_scope_without_minting_a_token(monkeypatch):
+    monkeypatch.setattr(approval, "issue", lambda *a, **kw: pytest.fail("issued preview token"))
+    level = FakeToolLevel()
+    verdict = run(gate(tool_level=level).check(ARCHIVE, {"item_id": "tmp-1"}, preview=True))
+    assert verdict.allow and verdict.token is None and level.calls == 2
+    assert verdict.targets == ({"param": "item_id", "id": "tmp-1"},)
+    assert "targets" not in verdict.public()

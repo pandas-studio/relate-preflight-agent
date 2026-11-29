@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Generate the self-contained HTML preview using the recorded embeddings.
+set -euo pipefail
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ ! -x "$repo/.venv/bin/python" ]]; then
+  echo "Run uv sync --frozen first." >&2
+  exit 2
+fi
+exec "$repo/.venv/bin/python" -I -m demo.preview "$@"

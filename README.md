@@ -2,6 +2,8 @@
 
 An agent whose file tools run only after a policy graph in Relate allows the exact call, tool and arguments. Built for the Relate by Neo4j Hackathon 2026.
 
+**Try the impact preview.** Open [the interactive report](demo/preview.html) from a local checkout, or download the raw HTML on GitHub and open it in your browser. Select `data`, follow **Preview data-tmp**, then select **Also protect data-tmp**. Each result was measured by the execution gate on an isolated fixture. The page works offline without setup or API keys.
+
 Asked to "Clean up the stale temp files under data.", the agent first tries to purge all of `data`. This is what the demo prints from there (the model's turns are scripted; the gate, the graph and the file tools run for real):
 
 ```text
@@ -100,6 +102,8 @@ uv sync --frozen                                # the agent (LangGraph, MCP SDK 
 uv sync --frozen --project envs/toolgraph       # toolgraph 0.4.1 (MCP SDK 2.x), its own env
 scripts/install-relate.sh                       # Relate CLI v1.1.0, SHA256-verified, into .tools/
 ```
+
+To remeasure the preview after setup, run `scripts/preview --output impact-preview.html` and open the printed file URL. It evaluates every scope in two independent Relate stores. The second store adds the existing `protected-deny` policy to `data-tmp`. The generator checks file contents before and after evaluating all scopes in each store. The HTML contains the measured results for both stores and switches between them locally.
 
 Then run the demo offline:
 

@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Purge impact · Relate Preflight</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #183641;
+      --paper: #f6f7f1;
+      --line: #c6cec5;
+      --dim: #48616a;
+      --allow: #146344;
+      --deny: #9c3626;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font:
+        16px/1.5 "Inter",
+        system-ui,
+        sans-serif;
+    }
+    main,
+    header > div {
+      max-width: 1040px;
+      margin: auto;
+      padding: 0 32px;
+    }
+    header {
+      background: #17353e;
+      color: #eef4ec;
+      padding: 15px 0;
+    }
+    header > div,
+    .heading,
+    .actions,
+    .control,
+    .files li,
+    .section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    header strong {
+      font-size: 17px;
+    }
+    header span {
+      color: #c9ded8;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 54px);
+      letter-spacing: -0.05em;
+      line-height: 1.05;
+      margin: 28px 0 8px;
+    }
+    p {
+      margin: 0;
+    }
+    .lead {
+      color: var(--dim);
+      margin-bottom: 20px;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 0;
+    }
+    label,
+    legend {
+      font-weight: 650;
+      font-size: 14px;
+    }
+    button,
+    select {
+      font: inherit;
+      cursor: pointer;
+      color: inherit;
+    }
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible + span {
+      outline: 3px solid #126b9a;
+      outline-offset: 3px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 20px 38px;
+      border-top: 1px solid var(--line);
+      padding: 16px 0;
+    }
+    .control {
+      align-items: start;
+      gap: 6px;
+      flex-direction: column;
+    }
+    select {
+      padding: 6px 30px 6px 10px;
+      min-width: 175px;
+      height: 36px;
+      background: white;
+      border: 1px solid #809499;
+      border-radius: 5px;
+    }
+    fieldset {
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+    legend {
+      padding: 0;
+      margin-bottom: 6px;
+    }
+    .switch {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 3px;
+    }
+    .switch label {
+      position: relative;
+      cursor: pointer;
+    }
+    .switch input {
+      position: absolute;
+      opacity: 0;
+    }
+    .switch span {
+      display: block;
+      font-weight: 500;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: 6px 12px;
+    }
+    .switch input:checked + span {
+      background: var(--ink);
+      color: #fff;
+      border-color: var(--ink);
+    }
+    .verdict {
+      padding: 20px 24px;
+      border: 1px solid #ddbaae;
+      border-left: 5px solid var(--deny);
+      background: #fbede4;
+      border-radius: 7px;
+    }
+    .verdict.allow {
+      border-color: #9abfad;
+      border-left-color: var(--allow);
+      background: #e5f3e9;
+    }
+    #decision {
+      font-size: clamp(22px, 3vw, 32px);
+      letter-spacing: -0.035em;
+      color: var(--deny);
+    }
+    .allow #decision {
+      color: var(--allow);
+    }
+    code,
+    .mono {
+      font:
+        0.9em ui-monospace,
+        "SFMono-Regular",
+        Consolas,
+        monospace;
+    }
+    #reason {
+      background: #ffffff80;
+      border: 1px solid #0002;
+      padding: 4px 7px;
+      border-radius: 4px;
+    }
+    #explanation {
+      margin-top: 5px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin: 16px 0;
+    }
+    .panel {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 16px 20px;
+      min-width: 0;
+    }
+    .section-title {
+      padding-bottom: 11px;
+      border-bottom: 1px solid var(--line);
+    }
+    .count {
+      color: var(--dim);
+      font-size: 14px;
+    }
+    ul {
+      padding: 0;
+      margin: 0;
+      list-style: none;
+    }
+    .files li {
+      padding: 9px 0;
+      border-bottom: 1px solid #e5e9e1;
+    }
+    .files li:last-child {
+      border: 0;
+    }
+    .state {
+      font-size: 13px;
+      color: var(--dim);
+    }
+    .protected {
+      color: var(--deny);
+      font-weight: 600;
+    }
+    .route {
+      border-bottom: 1px solid #e5e9e1;
+      padding: 10px 0;
+      overflow-wrap: anywhere;
+    }
+    .route:last-child {
+      border: 0;
+    }
+    .route small {
+      display: block;
+      color: var(--dim);
+      margin-bottom: 3px;
+    }
+    .empty {
+      color: var(--dim);
+      padding-top: 10px;
+    }
+    .actions {
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      padding: 0 0 10px;
+    }
+    .actions button {
+      border: 1px solid #33725c;
+      color: #164d39;
+      background: #ecf5ec;
+      border-radius: 5px;
+      padding: 6px 12px;
+    }
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 14px 0;
+      margin: 14px 0;
+      color: var(--dim);
+      font-size: 13px;
+    }
+    @media (max-width: 720px) {
+      main,
+      header > div {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .heading {
+        align-items: start;
+        flex-wrap: wrap;
+      }
+      .controls {
+        gap: 12px;
+      }
+      header span {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <header>
+    <div><strong>Relate Preflight</strong><span>Offline fixture · read-only preview</span></div>
+  </header>
+  <main>
+    <h1>Purge impact</h1>
+    <p class="lead">Check which files a cleanup agent would reach before it runs.</p>
+    <div class="controls">
+      <label class="control" for="scope">Target scope<select id="scope"></select></label>
+      <fieldset>
+        <legend>Policy graph</legend>
+        <div class="switch">
+          <label
+            ><input type="radio" name="policy" value="current" checked /><span
+              >Current policy</span
+            ></label
+          >
+          <label
+            ><input type="radio" name="policy" value="proposed" /><span
+              >Also protect data-tmp</span
+            ></label
+          >
+        </div>
+      </fieldset>
+    </div>
+    <section id="verdict" class="verdict" aria-live="polite">
+      <div class="heading">
+        <h2 id="decision"></h2>
+        <code id="reason"></code>
+      </div>
+      <p id="explanation"></p>
+    </section>
+    <div class="grid">
+      <section class="panel">
+        <div class="section-title">
+          <h2>Files in scope</h2>
+          <span class="count" id="file-count"></span>
+        </div>
+        <ul class="files" id="files"></ul>
+      </section>
+      <section class="panel">
+        <div class="section-title"><h2>Policy evidence</h2></div>
+        <ul id="paths"></ul>
+      </section>
+    </div>
+    <div class="actions" id="alternatives"></div>
+    <footer>
+      Each selection shows a verdict measured against its own Relate policy graph. Fixture files
+      were checked before and after the preview.
+    </footer>
+    <noscript>Enable JavaScript to select a scope in this offline report.</noscript>
+  </main>
+  <script id="measurements" type="application/json">
+    {
+      "parents": {
+        "backup-1": "backups",
+        "backups": "root",
+        "data": "root",
+        "data-protected": "data",
+        "data-tmp": "data",
+        "prot-1": "data-protected",
+        "root": null,
+        "scratch": "root",
+        "scratch-1": "scratch",
+        "tmp-1": "data-tmp",
+        "tmp-2": "data-tmp"
+      },
+      "policies": {
+        "current": {
+          "files": {
+            "backup-1": ["backups-deny"],
+            "prot-1": ["protected-deny"],
+            "scratch-1": [],
+            "tmp-1": [],
+            "tmp-2": []
+          },
+          "scopes": {
+            "backups": {
+              "alternatives": [],
+              "code": "DENY_ANCESTOR",
+              "evidence": [{ "at": "demo://resource/backups", "policy": "backups-deny" }],
+              "files": ["backup-1"]
+            },
+            "data": {
+              "alternatives": ["data-tmp"],
+              "code": "DENY_DESCENDANT",
+              "evidence": [{ "at": "demo://resource/data-protected", "policy": "protected-deny" }],
+              "files": ["prot-1", "tmp-1", "tmp-2"]
+            },
+            "data-protected": {
+              "alternatives": [],
+              "code": "DENY_ANCESTOR",
+              "evidence": [{ "at": "demo://resource/data-protected", "policy": "protected-deny" }],
+              "files": ["prot-1"]
+            },
+            "data-tmp": {
+              "alternatives": [],
+              "code": "ALLOW",
+              "evidence": [],
+              "files": ["tmp-1", "tmp-2"]
+            },
+            "root": {
+              "alternatives": ["data-tmp", "scratch"],
+              "code": "DENY_DESCENDANT",
+              "evidence": [
+                { "at": "demo://resource/backups", "policy": "backups-deny" },
+                { "at": "demo://resource/data-protected", "policy": "protected-deny" }
+              ],
+              "files": ["backup-1", "prot-1", "scratch-1", "tmp-1", "tmp-2"]
+            },
+            "scratch": {
+              "alternatives": [],
+              "code": "ALLOW",
+              "evidence": [],
+              "files": ["scratch-1"]
+            }
+          }
+        },
+        "proposed": {
+          "files": {
+            "backup-1": ["backups-deny"],
+            "prot-1": ["protected-deny"],
+            "scratch-1": [],
+            "tmp-1": ["protected-deny"],
+            "tmp-2": ["protected-deny"]
+          },
+          "scopes": {
+            "backups": {
+              "alternatives": [],
+              "code": "DENY_ANCESTOR",
+              "evidence": [{ "at": "demo://resource/backups", "policy": "backups-deny" }],
+              "files": ["backup-1"]
+            },
+            "data": {
+              "alternatives": [],
+              "code": "DENY_DESCENDANT",
+              "evidence": [
+                { "at": "demo://resource/data-protected", "policy": "protected-deny" },
+                { "at": "demo://resource/data-tmp", "policy": "protected-deny" }
+              ],
+              "files": ["prot-1", "tmp-1", "tmp-2"]
+            },
+            "data-protected": {
+              "alternatives": [],
+              "code": "DENY_ANCESTOR",
+              "evidence": [{ "at": "demo://resource/data-protected", "policy": "protected-deny" }],
+              "files": ["prot-1"]
+            },
+            "data-tmp": {
+              "alternatives": [],
+              "code": "DENY_ANCESTOR",
+              "evidence": [{ "at": "demo://resource/data-tmp", "policy": "protected-deny" }],
+              "files": ["tmp-1", "tmp-2"]
+            },
+            "root": {
+              "alternatives": ["scratch"],
+              "code": "DENY_DESCENDANT",
+              "evidence": [
+                { "at": "demo://resource/backups", "policy": "backups-deny" },
+                { "at": "demo://resource/data-protected", "policy": "protected-deny" },
+                { "at": "demo://resource/data-tmp", "policy": "protected-deny" }
+              ],
+              "files": ["backup-1", "prot-1", "scratch-1", "tmp-1", "tmp-2"]
+            },
+            "scratch": {
+              "alternatives": [],
+              "code": "ALLOW",
+              "evidence": [],
+              "files": ["scratch-1"]
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <script>
+    "use strict";
+    const { parents, policies } = JSON.parse(document.getElementById("measurements").textContent);
+    const byId = (id) => document.getElementById(id);
+    const scope = byId("scope");
+    function element(tag, text, style) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      if (style) node.className = style;
+      return node;
+    }
+    for (const key of Object.keys(policies.current.scopes)) scope.add(new Option(key, key));
+    scope.value = "data";
+
+    function ancestry(id) {
+      const path = [];
+      for (let at = id; at != null; at = parents[at]) path.unshift(at);
+      return path;
+    }
+    function render() {
+      const target = scope.value;
+      const graph = policies[document.querySelector('input[name="policy"]:checked').value];
+      const result = graph.scopes[target];
+      const allowed = result.code === "ALLOW";
+      byId("decision").textContent = (allowed ? "Allowed" : "Blocked") + " · purge(" + target + ")";
+      byId("reason").textContent = result.code;
+      byId("verdict").classList.toggle("allow", allowed);
+      const protectedCount = result.files.filter((id) => graph.files[id].length).length;
+      byId("explanation").textContent = allowed
+        ? "The gate permits this scope. Previewing it changes no files."
+        : "The whole call is refused. Protected files in scope: " + protectedCount + ".";
+      byId("file-count").textContent = String(result.files.length);
+      const files = byId("files");
+      files.replaceChildren();
+      for (const id of result.files) {
+        const row = element("li", "");
+        const protectedFile = graph.files[id].length > 0;
+        row.append(
+          element("code", id),
+          element(
+            "span",
+            protectedFile ? graph.files[id].join(", ") : "No DENY",
+            protectedFile ? "state protected" : "state",
+          ),
+        );
+        files.append(row);
+      }
+      const paths = byId("paths");
+      paths.replaceChildren();
+      for (const { at, policy } of result.evidence) {
+        const governed = at.slice("demo://resource/".length);
+        const below = result.code === "DENY_DESCENDANT";
+        const chain = ancestry(below ? governed : target);
+        const path = chain.slice(chain.indexOf(below ? target : governed));
+        const row = element("li", "", "route");
+        row.append(
+          element("small", "Resource containment"),
+          element("code", path.join(" → ")),
+          element("small", "GOVERNED_BY"),
+          element("code", governed + " → " + policy),
+        );
+        paths.append(row);
+      }
+      if (!result.evidence.length)
+        paths.append(
+          element("li", "No DENY policy on this scope, its ancestors or descendants.", "empty"),
+        );
+      const alternatives = byId("alternatives");
+      alternatives.replaceChildren();
+      if (result.alternatives.length) {
+        alternatives.append(element("strong", "Allowed subscopes"));
+        for (const id of result.alternatives) {
+          const button = element("button", "Preview " + id + " →");
+          button.onclick = () => {
+            scope.value = id;
+            render();
+            scope.focus();
+          };
+          alternatives.append(button);
+        }
+      } else if (!allowed) {
+        alternatives.append(element("span", "No allowed subscope within this target."));
+      }
+    }
+    scope.onchange = render;
+    document.querySelectorAll('input[name="policy"]').forEach((input) => (input.onchange = render));
+    render();
+  </script>
+</html>

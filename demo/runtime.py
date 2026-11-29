@@ -46,7 +46,7 @@ from preflight.bindings import load_bindings
 from preflight.embeddings import ProviderSpec
 from preflight.gate import Gate, RelateGraphReader, ToolgraphToolLevel
 from preflight.paths import DB_USER, REPO
-from preflight.pipeline import fixture_server_command, prepare_graph
+from preflight.pipeline import GOVERNANCE_FILE, fixture_server_command, prepare_graph
 from preflight.relate_server import relate_pair
 from preflight.resources import ResourceTable, load_table
 from preflight.search_index import Publication, wait_visible
@@ -96,7 +96,13 @@ def _servers(workdir: Path):
 
 
 @asynccontextmanager
-async def open_runtime(workdir: Path, provider: ProviderSpec, api_key: str | None = None):
+async def open_runtime(
+    workdir: Path,
+    provider: ProviderSpec,
+    api_key: str | None = None,
+    *,
+    governance: Path = GOVERNANCE_FILE,
+):
     """Fresh servers and graph under ``workdir`` (must be empty or absent), then the sessions.
 
     ``provider`` embeds for the index and for ``search_tools`` alike;
@@ -121,6 +127,7 @@ async def open_runtime(workdir: Path, provider: ProviderSpec, api_key: str | Non
                 password=pair.password,
                 driver=d,
                 table=table,
+                governance=governance,
                 provider=provider,
                 api_key=api_key,
             )
