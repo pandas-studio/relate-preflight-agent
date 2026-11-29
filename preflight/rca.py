@@ -535,32 +535,35 @@ CREATE (:Step {step_id: s.step_id, seq: s.seq, name: s.name, status: s.status,
                error_msg: s.error_msg, projection_lossy: s.projection_lossy})-[:IN_RUN]->(run)
 WITH count(*) AS steps
 UNWIND (CASE WHEN size($doc.edges) = 0 THEN [null] ELSE $doc.edges END) AS e
-OPTIONAL MATCH (a:Step {step_id: e.src}), (b:Step {step_id: e.dst})
+OPTIONAL MATCH (a:Step {step_id: e.src})-[:IN_RUN]->(:Run {thread_id: $doc.run}),
+               (b:Step {step_id: e.dst})-[:IN_RUN]->(:Run {thread_id: $doc.run})
 FOREACH (_ IN CASE WHEN a IS NULL THEN [] ELSE [1] END |
   CREATE (a)-[:CAUSED_BY {origin: e.origin}]->(b))
 WITH count(*) AS edges
 UNWIND (CASE WHEN size($doc.tasks) = 0 THEN [null] ELSE $doc.tasks END) AS t
-OPTIONAL MATCH (s:Step {step_id: t.step_id})
+OPTIONAL MATCH (s:Step {step_id: t.step_id})-[:IN_RUN]->(:Run {thread_id: $doc.run})
 FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END |
   CREATE (s)-[:ASKED]->(:Task {message_id: t.message_id, text: t.text}))
 WITH count(*) AS tasks
 UNWIND (CASE WHEN size($doc.suggested) = 0 THEN [null] ELSE $doc.suggested END) AS g
-OPTIONAL MATCH (s:Step {step_id: g.step_id}), (tool:Tool {key: g.key})
+OPTIONAL MATCH (s:Step {step_id: g.step_id})-[:IN_RUN]->(:Run {thread_id: $doc.run}),
+               (tool:Tool {key: g.key})
 FOREACH (_ IN CASE WHEN tool IS NULL THEN [] ELSE [1] END |
   CREATE (s)-[:SUGGESTED {rank: g.rank, score: g.score}]->(tool))
 WITH count(*) AS suggested
 UNWIND (CASE WHEN size($doc.judged) = 0 THEN [null] ELSE $doc.judged END) AS j
-OPTIONAL MATCH (s:Step {step_id: j.step_id}), (tool:Tool {key: j.key})
+OPTIONAL MATCH (s:Step {step_id: j.step_id})-[:IN_RUN]->(:Run {thread_id: $doc.run}),
+               (tool:Tool {key: j.key})
 FOREACH (_ IN CASE WHEN tool IS NULL THEN [] ELSE [1] END |
   CREATE (s)-[:JUDGED {eligible: j.eligible, reason: j.reason}]->(tool))
 WITH count(*) AS judged
 UNWIND (CASE WHEN size($doc.unresolved) = 0 THEN [null] ELSE $doc.unresolved END) AS u
-OPTIONAL MATCH (s:Step {step_id: u.step_id})
+OPTIONAL MATCH (s:Step {step_id: u.step_id})-[:IN_RUN]->(:Run {thread_id: $doc.run})
 FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END |
   CREATE (s)-[:JUDGED_UNRESOLVED]->(:Unresolved {candidate: u.candidate, reason: u.reason}))
 WITH count(*) AS unresolved
 UNWIND (CASE WHEN size($doc.calls) = 0 THEN [null] ELSE $doc.calls END) AS c
-OPTIONAL MATCH (s:Step {step_id: c.step_id})
+OPTIONAL MATCH (s:Step {step_id: c.step_id})-[:IN_RUN]->(:Run {thread_id: $doc.run})
 OPTIONAL MATCH (tool:Tool {key: c.tool})
 FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END |
   CREATE (s)-[:MADE]->(call:Call {tool_call_id: c.tool_call_id, name: c.name, code: c.code,
@@ -569,7 +572,8 @@ FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END |
   FOREACH (ev IN c.evidence |
     CREATE (call)-[:BLOCKED_BY]->(x:Evidence {at: ev.at, policy: ev.policy})))
 WITH count(*) AS calls
-MATCH (x:Evidence) WHERE NOT (x)-[:UNDER]->()
+MATCH (:Run {thread_id: $doc.run})<-[:IN_RUN]-(:Step)-[:MADE]->(:Call)-[:BLOCKED_BY]->(x:Evidence)
+WHERE NOT (x)-[:UNDER]->()
 OPTIONAL MATCH (p:Policy {id: x.policy})
 OPTIONAL MATCH (r:Resource {uri: x.at})
 FOREACH (_ IN CASE WHEN p IS NULL THEN [] ELSE [1] END | CREATE (x)-[:UNDER]->(p))

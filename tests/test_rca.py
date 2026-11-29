@@ -1695,3 +1695,63 @@ def test_rename_noreplace_without_the_operation_renames_nothing(tmp_path, monkey
     with pytest.raises(OSError) as e:
         rename_noreplace(src, dst)
     assert e.value.errno == errno.ENOSYS and src.is_dir() and not dst.exists()
+
+
+@pytest.mark.relate
+def test_two_threads_with_the_same_step_and_call_ids_load_apart(tmp_path):
+    """Checkpoint and call ids are the thread's own: each load reaches only its run's
+    steps, so a second thread with the same ids neither doubles nor crosses the first's."""
+    from demo.snapshot import SNAPSHOT
+    from preflight.paths import RELATE_BIN
+
+    store = tmp_path / "store"
+    subprocess.run(
+        [str(RELATE_BIN), "clone", str(SNAPSHOT), str(store)],
+        env=os_env(),
+        check=True,
+        capture_output=True,
+    )
+    step = {"status": "ok", "name": None, "error_msg": None, "projection_lossy": False}
+
+    def doc(run, scope, code, evidence):
+        return {
+            "run": run,
+            "trace_id": run,
+            "steps": [{**step, "step_id": "s0", "seq": 0}, {**step, "step_id": "s1", "seq": 1}],
+            "edges": [{"src": "s1", "dst": "s0", "origin": "checkpoint_parent"}],
+            "tasks": [{"step_id": "s0", "message_id": "h", "text": f"Purge {scope}."}],
+            "suggested": [{"step_id": "s0", "key": "fixture::purge", "rank": 1, "score": 1.0}],
+            "judged": [
+                {"step_id": "s0", "key": "fixture::purge", "eligible": True, "reason": None}
+            ],
+            "unresolved": [{"step_id": "s0", "candidate": "x", "reason": "TOOL_NOT_FOUND"}],
+            "calls": [
+                {
+                    "step_id": "s1",
+                    "tool_call_id": "c1",
+                    "name": "purge",
+                    "tool": "fixture::purge",
+                    "code": code,
+                    "executed": code == "ALLOW",
+                    "evidence": evidence,
+                }
+            ],
+        }
+
+    protected = [{"at": "demo://resource/data-protected", "policy": "protected-deny"}]
+    docs = [doc("a", "data", "DENY_DESCENDANT", protected), doc("b", "data-tmp", "ALLOW", [])]
+    for i, d in enumerate(docs):
+        path = tmp_path / f"doc-{i}.json"
+        path.write_text(json.dumps(d), encoding="utf-8")
+        _write(store, LOAD, doc=path)
+    assert counts(store) == expected_counts(docs)
+    rows = _query(
+        store,
+        "MATCH (run:Run)<-[:IN_RUN]-(:Step)-[:MADE]->(c:Call) "
+        "OPTIONAL MATCH (c)-[:BLOCKED_BY]->(x:Evidence)-[:UNDER]->(p:Policy) "
+        "RETURN run.thread_id AS run, c.code AS code, collect(p.id) AS policies ORDER BY run",
+    )
+    assert rows == [
+        {"run": "a", "code": "DENY_DESCENDANT", "policies": ["protected-deny"]},
+        {"run": "b", "code": "ALLOW", "policies": []},
+    ]
